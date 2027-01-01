@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
 """Focused exact public PCM / pinned stock E2E and VAD comparison. No product mutation."""
-import pathlib,sys,zipfile,hashlib,wave,math,re,os,json
+import pathlib,sys,zipfile,hashlib,wave,math,re,os,json,io
 import numpy as np
 import soundfile as sf
 from scipy.signal import resample_poly
@@ -21,7 +21,7 @@ audio,sr=sf.read(out/'speech.wav',dtype='float32');assert sr==16000 and audio.nd
 assert np.isfinite(audio).all()
 raw=out/'speech-source.raw'
 assert raw.is_file()
-prior,psr=sf.read(raw,dtype='float32');assert prior.ndim==1 and psr>=16000
+prior,psr=sf.read(io.BytesIO(raw.read_bytes()),dtype='float32');assert prior.ndim==1 and psr>=16000
 if psr!=16000:
  g=math.gcd(psr,16000);prior=resample_poly(prior,16000//g,psr//g).astype('f')
 prior=np.clip(np.rint(prior*32768),-32768,32767).astype(np.int16).astype(np.float32)/32768.
