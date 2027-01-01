@@ -51,6 +51,11 @@ jobs:
           sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
           avdmanager="$sdk/cmdline-tools/latest/bin/avdmanager"
           test -x "$sdkmanager" && test -x "$avdmanager"
+          if ! test -x "$sdk/platform-tools/adb"; then timeout 120 "$sdkmanager" --install platform-tools; fi
+          if ! test -x "$sdk/emulator/emulator"; then timeout 180 "$sdkmanager" --install emulator; fi
+          test -x "$sdk/platform-tools/adb" && test -x "$sdk/emulator/emulator"
+          export PATH="$sdk/platform-tools:$PATH"
+          adb version
           if ! test -r "$sdk/system-images/android-35/google_apis/x86_64/system.img"; then timeout 240 "$sdkmanager" --install "$image"; fi
           export ANDROID_AVD_HOME="$out/avd"
           mkdir -p "$ANDROID_AVD_HOME"
