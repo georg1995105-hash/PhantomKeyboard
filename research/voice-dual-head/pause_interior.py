@@ -43,9 +43,11 @@ def run(stage,cases,engine,proc):
         b,cost=adapt(proc,p)
         lat.append(cost)
         if b!=p:
+            check((len(p)-len(b))%2560==0,'frame alignment')
             source=np.frombuffer(p,dtype='<i2')
             after=np.frombuffer(b,dtype='<i2')
             check(np.array_equal(source[source!=0],after[after!=0]),'loss of a nonzero sample')
+            check(np.array_equal(np.flatnonzero(source)%1280,np.flatnonzero(after)%1280),'phase drift')
         check(old==q.sha(p),'intact original')
         text,t0=raw_result(engine,p)
         if b==p:

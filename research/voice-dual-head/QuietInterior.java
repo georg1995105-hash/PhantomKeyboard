@@ -32,8 +32,11 @@ final class QuietInterior {
             if (start<20 || n-i<20 || length<MIN || length>MAX) continue;
             if (speech[start]-speech[Math.max(0,start-60)]<6 ||
                 speech[Math.min(n,i+60)]-speech[i]<6) continue;
-            skip[start+KEEP]=length-2*KEEP;
-            removed+=length-2*KEEP;
+            // Remove only a multiple of 1280 samples (80 ms). This
+            // keeps the following samples on their original 10, 20, 40
+            // and 80 ms frame boundaries. Retain the remainder as silence.
+            skip[start+KEEP]=((length-2*KEEP)/8)*8;
+            removed+=skip[start+KEEP];
         }
         if (removed==0) return in;
         short[] out=new short[in.length-removed*FRAME];
