@@ -1,0 +1,3 @@
+[submodule "upstream/HeliBoard"]
+	path = upstream/HeliBoard
+	url = https://github.com/HeliBorg/HeliBoard.git
