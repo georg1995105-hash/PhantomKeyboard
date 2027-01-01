@@ -2,7 +2,9 @@
 from compare import HERE, os, json, urllib, DataSlice, h, csv, io, zipfile, tarfile, Path, sha, need, tokens, pcm, get
 def public_holdout():
     need(os.environ.get("RAW_MOBILE_DEV_PASSED")=="1","only after actual positive DEV gate")
-    MAN=json.loads((HERE/"heldout-corpus.json").read_text())
+    raw=(HERE/"holdout-corpus.json").read_bytes()
+    need(sha(raw)=="47b8545d65f5fd933960e7a6d24144e93885bdd972c26f3eb35f6f365d7473fc","frozen selector drift")
+    MAN=json.loads(raw)
     need(set(MAN)=={'speechbrain','mswc'},'only two previously registered public HELD sources')
     # Previously registered disjoint public held-out data, gated by DEV.
     sb=MAN['speechbrain'];cfg=sb['test'];rev=sb['revision']
