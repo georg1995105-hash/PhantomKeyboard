@@ -3,8 +3,16 @@ package pro.veor.phantom.keyboard;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Intent;
+import android.inputmethodservice.InputMethodService;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import java.io.File;
+import java.io.IOException;
+import java.io.RandomAccessFile;
+import java.nio.channels.FileLock;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
@@ -25,6 +33,212 @@ public final class EditorProof extends Instrumentation {
             SystemClock.sleep(20L);
         }while(SystemClock.elapsedRealtime()<end);
         throw new AssertionError("Timeout "+phase);
+    }
+    // Real EditText, framework connection and private AtomicFile. The host only
+    // supplies the current route. No service is installed as the user's IME.
+    private static final class TestHost extends InputMethodService {
+        final ProofActivity activity;
+        final File directory;
+        EditorInfo editor;
+        TestHost(ProofActivity activity){
+            this.activity=activity;
+            directory=new File(activity.getNoBackupFilesDir(),"editor-proof-"+SystemClock.elapsedRealtimeNanos());
+            must(directory.mkdir(),"isolated private profile");
+        }
+        @Override public File getNoBackupFilesDir(){return directory;}
+        @Override public EditorInfo getCurrentInputEditorInfo(){return editor;}
+        @Override public InputConnection getCurrentInputConnection(){return activity.connection;}
+    }
+    private static final class Corrections {
+        static final String RAW="мы слушали слово очень спокойно",FIXED="мы слушали словечко очень спокойно";
+        static final String OTHER="отметь гранат на схеме",SOURCE="камен",TARGET="камень";
+        static final int ANCHOR=ProofActivity.LEFT.length();
+        final ProofActivity p;
+        final TestHost host;
+        final CorrectionStore store;
+        VoiceCorrections voice;
+        int previousStart,previousEnd;
+        String notice;
+        CorrectionMemory beforeEdit;
+        Corrections(ProofActivity activity){
+            p=activity;host=new TestHost(activity);store=openStore();
+        }
+        CorrectionStore openStore(){
+            try{return new CorrectionStore(host);}
+            catch(IOException ex){throw new AssertionError(ex);}
+        }
+        CorrectionMemory reload(){
+            CorrectionMemory snapshot=openStore().load();
+            must(snapshot!=null,"profile must reopen");
+            return snapshot;
+        }
+        void bind(){
+            EditorInfo info=new EditorInfo();
+            p.token=new Object();p.connection=p.field.onCreateInputConnection(info);
+            info.packageName=p.getPackageName();host.editor=info;
+            must(p.connection!=null&&p.connection.getClass().getName().contains("EditableInputConnection")&&
+                    CorrectionScope.allowed(info)&&p.field.hasFocus(),"allowed real field route");
+            previousStart=previousEnd=-1;
+        }
+        void fresh(){
+            if(voice!=null)voice.close();
+            must(p.idle(),"proof starts with no backend owner");
+            p.field.setText(ProofActivity.LEFT+ProofActivity.RIGHT);
+            p.field.requestFocus();p.field.setSelection(ANCHOR);bind();
+            check("",0,"empty owned span");
+        }
+        void check(String text,int cursor,String stage){
+            int position=ANCHOR+cursor;
+            must((ProofActivity.LEFT+text+ProofActivity.RIGHT).contentEquals(p.field.getText())&&
+                    p.field.getSelectionStart()==position&&p.field.getSelectionEnd()==position,stage);
+        }
+        // Supply exactly the current framework selection and composition bounds
+        // synchronously. This is a test bridge, not an installed IME callback.
+        void selection(){
+            int start=p.field.getSelectionStart(),end=p.field.getSelectionEnd();
+            voice.nativeSelection(host.editor,p.connection,previousStart,previousEnd,start,end,
+                    BaseInputConnection.getComposingSpanStart(p.field.getText()),
+                    BaseInputConnection.getComposingSpanEnd(p.field.getText()));
+            previousStart=start;previousEnd=end;
+        }
+        void deliver(String text){
+            AndroidEditorBinding binding=new AndroidEditorBinding(p.route,ANCHOR);
+            must(binding.valid()&&binding.forResult("","").insertVerified(text),"owned final delivery");
+            check(text,text.length(),"exact insertion and anchored cursor");
+        }
+        void manual(){
+            fresh();
+            String raw="укажи "+SOURCE+" на схеме";
+            deliver(raw);
+            int start=raw.indexOf(SOURCE),anchor=ANCHOR+start;
+            InputConnection connection=p.connection;
+            must(connection.setSelection(anchor,anchor+SOURCE.length())&&
+                    SOURCE.equals(CorrectionScope.selected(connection,anchor)),"explicit source selection");
+            CorrectionMemory initial=reload();
+            must(CorrectionMemory.same(initial,CorrectionMemory.empty()),"isolated empty profile");
+            CorrectionMemory manual=initial.toggle(true,true).save(SOURCE,TARGET,true);
+            must(store.save(initial,manual)&&CorrectionMemory.same(manual,reload()),"durable explicit pair");
+            voice=new VoiceCorrections(host,p.handler,()->p.field.isShown()&&p.field.hasFocus(),
+                    p::idle,message->notice=message,()->{});
+            must(voice.remembered(host.editor,connection,ANCHOR,raw),"reopened profile offers exact pair");
+            BooleanSupplier current=()->p.connection==connection&&p.field.hasFocus();
+            must(!CorrectionScope.apply(connection,anchor,SOURCE,TARGET,current,false)&&
+                    SOURCE.equals(CorrectionScope.selected(connection,anchor)),"no unconfirmed correction");
+            must(CorrectionScope.apply(connection,anchor,SOURCE,reload().suggestion(SOURCE),current,true),
+                    "confirmed manual range replacement");
+            check(raw.replace(SOURCE,TARGET),start+TARGET.length(),"actual manual text and cursor");
+            must(!reload().autoEnabled(),"manual choice never implies auto consent");
+            dictate(RAW,null);
+            must(voice.hasAutomaticAction()&&voice.automaticTap()&&reload().autoEnabled(),"separate automatic opt-in");
+            check(RAW,RAW.length(),"consent cannot rewrite an existing insertion");
+        }
+        void dictate(String raw,String corrected){
+            fresh();selection();
+            AutoRules.Change change=voice.automaticFinal(host.editor,p.connection,ANCHOR,raw,"");
+            must(corrected==null?change==null:change!=null&&corrected.equals(change.after),"exact context decision");
+            String delivered=change==null?raw:change.after;
+            deliver(delivered);
+            voice.automaticRemembered(host.editor,p.connection,ANCHOR,delivered,change);
+            if(change!=null)must(!voice.hasAutomaticAction(),"wait for actual final selection");
+            selection();
+            if(change!=null)must(voice.hasAutomaticAction(),"confirmed undo offered");
+        }
+        void edit(String raw,String word,String replacement){
+            dictate(raw,null);
+            beforeEdit=reload();
+            int start=raw.indexOf(word);
+            must(start>=0&&p.connection.setSelection(ANCHOR+start,ANCHOR+start+word.length()),"select exact word");
+            selection();
+            must(word.equals(CorrectionScope.selected(p.connection,ANCHOR+start))&&
+                    p.connection.commitText(replacement,1),"edit actual selected word");
+            selection();check(raw.replace(word,replacement),start+replacement.length(),"confirmed editor mutation");
+        }
+        void confirmEdit(){
+            voice.observe(true,host.editor,p.connection);
+            must(CorrectionMemory.same(beforeEdit,reload()),"pause alone cannot teach");
+            voice.confirmBeforeNextVoice(host.editor,p.connection);
+            must(!CorrectionMemory.same(beforeEdit,reload()),"explicit completion must persist");
+        }
+        void conflicts(){
+            CorrectionMemory after=reload();
+            int start=OTHER.indexOf("гранат");
+            AutoRules.Selection selected=AutoRules.select(OTHER,start,start+6);
+            must(selected!=null&&after.learnAuto(selected,"гранит")==after&&after.auto.apply(OTHER)==null,
+                    "conflicting confirmed edits block the rule");
+            dictate(OTHER,null);
+            dictate(RAW+" завтра",null);
+            dictate(RAW+" девяносто",null);
+            dictate(RAW,FIXED);
+            InputConnection old=p.connection;
+            bind();
+            must(old!=p.connection&&!voice.automaticTap(),"stale undo cannot cross connections");
+            check(FIXED,FIXED.length(),"foreign route untouched");
+            must(CorrectionMemory.same(after,reload()),"foreign route cannot reject the original rule");
+
+            dictate(RAW,FIXED);
+            CorrectionMemory revised=after.save("луч","свет",true);
+            must(openStore().save(after,revised)&&!store.save(after,after.toggleAuto(false,true)),
+                    "independent profile update wins stale comparison");
+            must(!voice.automaticTap()&&!voice.hasAutomaticAction(),"old undo cannot cross profile revisions");
+            check(FIXED,FIXED.length(),"newer profile prevents editor mutation");
+            must(CorrectionMemory.same(revised,reload()),"newer profile survives");
+        }
+        void undo(){
+            dictate(RAW,FIXED);
+            CorrectionMemory before=reload();
+            File guard=new File(host.directory,CorrectionStore.NAME+".lock");
+            notice=null;
+            try(RandomAccessFile owner=new RandomAccessFile(guard,"rw");
+                    FileLock held=owner.getChannel().lock()){
+                must(held.isValid()&&!voice.automaticTap()&&voice.hasAutomaticAction()&&
+                        notice!=null&&!notice.isEmpty(),"guard contention preserves a visible retry");
+                check(FIXED,FIXED.length(),"no editor mutation while guard busy");
+            }catch(IOException ex){throw new AssertionError(ex);}
+            must(CorrectionMemory.same(before,reload()),"busy undo cannot touch profile");
+            check(FIXED,FIXED.length(),"lock release never replays automatically");
+            must(voice.automaticTap()&&!voice.hasAutomaticAction(),"explicit retry consumes one undo");
+            check(RAW,RAW.length(),"undo restores exact original, anchors and cursor");
+            must(!voice.automaticTap(),"no replay after successful undo");
+            CorrectionMemory after=reload();
+            must(after.auto.apply(RAW)==null&&after.autoEnabled()&&
+                    TARGET.equals(after.suggestion(SOURCE))&&"свет".equals(after.suggestion("луч")),
+                    "reopened rejection and independent manual pairs");
+            dictate(RAW,null);
+            check(RAW,RAW.length(),"rejected substitution cannot return");
+        }
+        void finish(){
+            if(voice!=null)voice.close();
+            must(store.reset(reload())&&CorrectionMemory.same(CorrectionMemory.empty(),reload()),
+                    "test profile reset");
+            File guard=new File(host.directory,CorrectionStore.NAME+".lock");
+            must(guard.delete()&&host.directory.delete(),"clean isolated test folder");
+            p.seed();must(p.idle()&&p.exactEmpty(),"restore idle field");
+        }
+    }
+    private void correctedEditor(ProofActivity p){
+        AtomicReference<Corrections> ref=new AtomicReference<>();
+        ui(()->ref.set(new Corrections(p)));
+        Corrections probe=ref.get();
+        ui(probe::manual);
+        for(int i=1;i<=3;i++){
+            ui(()->probe.edit(Corrections.RAW,"слово","словечко"));
+            SystemClock.sleep(320L); // Instrumentation thread only. No UI-thread delay.
+            final int count=i;
+            ui(()->{
+                probe.confirmEdit();
+                AutoRules.Change found=probe.reload().auto.apply(Corrections.RAW);
+                must(count<3?found==null:found!=null&&Corrections.FIXED.equals(found.after),
+                        "three separate confirmed edits required");
+            });
+        }
+        for(String target:new String[]{"гранит","графит"}){
+            ui(()->probe.edit(Corrections.OTHER,"гранат",target));
+            SystemClock.sleep(320L);
+            ui(probe::confirmEdit);
+        }
+        ui(probe::conflicts);
+        ui(probe::undo);
+        ui(probe::finish);
     }
     @Override public void onStart(){
         Bundle result=new Bundle();
@@ -82,7 +296,9 @@ public final class EditorProof extends Instrumentation {
             });
             await(p::idle,"resume deadline release");
             ui(()->must(p.exactEmpty()&&p.cancels==3&&p.maxOwners==1,"overdue watchdog removed exactly once"));
-            result.putString("stream","\nEDITOR_PROOF_PASS real_Android_field=1 actual_inserts=2 stable_anchors=1 exact_cursor=1 quick_preparation_cancel=1 actual_handler_timeout=1 resume_overdue=1 max_synthetic_owners=1 idle_restore=1 microphone_recording=not_tested ASR=synthetic\n");
+            correctedEditor(p);
+            result.putString("stream","\nCORRECTIONS_PROOF_PASS actual_range_edit=1 private_profile_reopen=1 longer_word_learning=3 conflict_block=1 changed_context=1 changed_connection=1 changed_profile=1 busy_guard_retry=1 exact_undo=1 IME_route=synthetic microphone_recording=not_tested ASR=synthetic\n"+
+                    "EDITOR_PROOF_PASS real_Android_field=1 actual_inserts=2 stable_anchors=1 exact_cursor=1 quick_preparation_cancel=1 actual_handler_timeout=1 resume_overdue=1 max_synthetic_owners=1 idle_restore=1 microphone_recording=not_tested ASR=synthetic\n");
             finish(Activity.RESULT_OK,result);
         }catch(Throwable ex){
             result.putString("stream","\nEDITOR_PROOF_FAIL "+ex.toString()+"\n");
