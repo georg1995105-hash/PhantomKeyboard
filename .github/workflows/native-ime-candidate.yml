@@ -35,7 +35,7 @@ jobs:
           assert set(j)=={'source','tag','sha256','bytes'} and re.fullmatch('[a-f0-9]{40}',j['source']) and re.fullmatch('[a-f0-9]{64}',j['sha256']) and j['tag']=='native-candidate-'+j['source'][:12] and type(j['bytes'])==int
           subprocess.run(['git','fetch','--depth=1','origin',j['source']],check=True,timeout=60)
           names=subprocess.check_output(['git','diff','--name-only',j['source'],'HEAD'],text=True).splitlines()
-          assert all(p.startswith('native-ime/smoke/') or p in ['native-ime/smoke.py','native-ime/voice-fixture.py','native-ime/inject_audio.py','native-ime/compare_voice.py','native-ime/compare.json','native-ime/compare_capture.py','native-ime/capture-compare.json','native-ime/reuse.json','.github/workflows/native-ime-candidate.yml','native-ime/README.md'] for p in names),names
+          assert all(p.startswith('native-ime/smoke/') or p in ['native-ime/smoke.py','native-ime/voice-fixture.py','native-ime/inject_audio.py','native-ime/compare_voice.py','native-ime/compare.json','native-ime/compare_capture.py','native-ime/capture-compare.json','native-ime/signer-intake.json','native-ime/reuse.json','.github/workflows/native-ime-candidate.yml','native-ime/README.md'] for p in names),names
           PY
           tag="$(jq -er .tag native-ime/reuse.json)"
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,tagName,targetCommitish,assets > "$RUNNER_TEMP/release.json"
@@ -108,6 +108,38 @@ jobs:
           assert a[0].get('digest') is None or a[0]['digest']=='sha256:'+sha
           print('PRESERVED_UNSIGNED',a[0]['id'],a[0]['size'],sha)
           PY
+      - name: Exact unsigned protected-signer intake metadata (no build or emulator)
+        if: hashFiles('native-ime/signer-intake.json') != ''
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME"
+          tools="$(dirname "$(find "$sdk/build-tools" -type f -name apksigner | sort -V | tail -1)")"
+          test -x "$tools/apksigner" && test -x "$tools/aapt2" && test -x "$tools/zipalign"
+          apk="$RUNNER_TEMP/native-unsigned.apk"
+          sha256sum "$apk"; wc -c "$apk"
+          "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/native-badging.txt"
+          grep -E '^package:|^minSdkVersion:|^sdkVersion:|^targetSdkVersion:' "$RUNNER_TEMP/native-badging.txt"
+          "$tools/aapt2" dump permissions "$apk" > "$RUNNER_TEMP/native-permissions.txt"
+          cat "$RUNNER_TEMP/native-permissions.txt"
+          grep -F 'android.permission.RECORD_AUDIO' "$RUNNER_TEMP/native-permissions.txt"
+          ! grep -F 'android.permission.INTERNET' "$RUNNER_TEMP/native-permissions.txt"
+          if "$tools/apksigner" verify "$apk" > "$RUNNER_TEMP/native-signature.txt" 2>&1; then echo "Unexpected existing signature"; exit 1; fi
+          head -10 "$RUNNER_TEMP/native-signature.txt"
+          if "$tools/zipalign" -c -P 16 4 "$apk"; then echo 'APK_ALIGNMENT_16K_CHECK_PASS'; else echo 'APK_ALIGNMENT_16K_CHECK_FAILED'; fi
+          python3 - "$apk" <<'PY'
+          import sys,zipfile,struct,json
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              for n in z.namelist():
+                  if not n.startswith('lib/arm64-v8a/') or not n.endswith('.so'):continue
+                  b=z.read(n);assert b[:4]==b'\x7fELF' and b[4]==2 and b[5]==1,n
+                  offset=struct.unpack_from('<Q',b,32)[0];size,count=struct.unpack_from('<HH',b,54)
+                  align=[]
+                  for i in range(count):
+                      p=offset+i*size
+                      if struct.unpack_from('<I',b,p)[0]==1:align.append(struct.unpack_from('<Q',b,p+48)[0])
+                  assert align,n
+                  print('ARM64_ELF_LOAD_ALIGNMENT',n,min(align),'compressed='+str(z.getinfo(n).compress_type!=0))
+          PY
       - name: Focused exact public PCM whole-vs-stock-VAD comparison (same APK)
         if: hashFiles('native-ime/compare.json') != ''
         run: |
@@ -123,7 +155,7 @@ jobs:
           "$d/venv/bin/python" -m pip install -q --no-cache-dir --only-binary=:all: scipy==1.15.3 numpy==2.2.6 sherpa-onnx==2.0.3 sherpa-onnx-core==2.0.3 onnxruntime==1.23.2 soundfile==0.13.1
           timeout 160 "$d/venv/bin/python" -u native-ime/compare_voice.py "$RUNNER_TEMP/native-unsigned.apk" "$d"
       - name: Real keyboard and microphone smoke on Android 35
-        if: hashFiles('native-ime/compare.json') == ''
+        if: hashFiles('native-ime/compare.json') == '' && hashFiles('native-ime/signer-intake.json') == ''
         shell: bash
         run: |
           set -euo pipefail
@@ -244,7 +276,7 @@ jobs:
           product="$GITHUB_SHA"; if test -f native-ime/reuse.json; then product="$(jq -er .source native-ime/reuse.json)"; fi
           { echo "product_source=$product"; echo "smoke_source=$GITHUB_SHA"; echo "upstream=0c60dffb03a4e2e7a37cb82210f5299f93c03979"; sha256sum "$RUNNER_TEMP/native-unsigned.apk"; cat "$d/result.txt"; } > "$RUNNER_TEMP/native-candidate-receipt.txt"
       - name: Attach actual functional diagnostic evidence (not final release)
-        if: hashFiles('native-ime/capture-compare.json') != ''
+        if: hashFiles('native-ime/capture-compare.json') != '' && hashFiles('native-ime/signer-intake.json') == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -253,7 +285,7 @@ jobs:
           { echo "status=FUNCTIONAL_DIAGNOSTIC_ONLY; no final signature or stable release"; echo "prior_actual_nonempty_voice_run=53140986961"; cat "$RUNNER_TEMP/native-candidate-receipt.txt"; } > "$RUNNER_TEMP/native-functional-receipt.txt"
           gh release upload "$tag" --repo "$GITHUB_REPOSITORY" "$RUNNER_TEMP/native-functional-receipt.txt"
       - name: Attach verified smoke receipt to the exact existing draft
-        if: hashFiles('native-ime/compare.json') == '' && hashFiles('native-ime/capture-compare.json') == ''
+        if: hashFiles('native-ime/compare.json') == '' && hashFiles('native-ime/capture-compare.json') == '' && hashFiles('native-ime/signer-intake.json') == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
