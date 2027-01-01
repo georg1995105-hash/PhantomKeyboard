@@ -40,7 +40,9 @@ public final class ShortSpeechChoice {
         return row[b.length()]<=Math.min(2,Math.max(a.length(),b.length())/3);
     }
     public static boolean eligible(String base,int samples) {
-        return samples>0 && samples<=32000 && words(base)!=null;
+        if (samples<=0 || samples>32000) return false;
+        String checked=words(base);
+        return checked!=null && checked.length()>=2;
     }
     public static String select(String base,String acoustic,int samples) {
         if(!eligible(base,samples)) return base;

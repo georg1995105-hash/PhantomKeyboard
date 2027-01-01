@@ -191,8 +191,18 @@ def evaluate(cases,current,raw,mode):
         q.remaining();check(q.sha(p)==digest,'identical before/after PCM')
         short=use_raw(p)
         if short:
-            t,ms=raw_result(a,p)
-            start=time.perf_counter();t=choose(bt,t);ms+=(time.perf_counter()-start)*1000
+            # Preserve the identical scoring set and measure the gating cost even when skipped.
+            began=time.perf_counter()
+            command="?\t"+base64.b64encode(bt.encode('utf-8')).decode('ascii')+"\t"+str(len(p)//2)+"\n"
+            _CHOICE.stdin.write(command); _CHOICE.stdin.flush()
+            allowed=_CHOICE.stdout.readline().strip()
+            check(allowed in ('0','1'),'eligibility protocol')
+            if allowed=='1':
+                t,_=raw_result(a,p)
+                t=choose(bt,t)
+            else:
+                t=bt
+            ms=(time.perf_counter()-began)*1000
             new=metric(r,t,g);new['ms']=ms+base['ms']
         else:new=base.copy()
         rows.append({'group':g,'seconds':len(p)/32000,'eligible':short,'BASE':base,'ROUTE':new})
