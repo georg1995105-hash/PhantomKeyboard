@@ -8,6 +8,11 @@ public final class ShortChoiceProbe {
         return new String(Base64.getDecoder().decode(s), StandardCharsets.UTF_8);
     }
     public static void main(String[] args) throws Exception {
+        for(String word:new String[]{"ГИТ","ВПН","АБв","1.28","без","да","один","пять","Двадцать","ни","не","Windows","не знаю",""}) {
+            if(!word.equals(ShortSpeechChoice.select(word,"весна",16000)) ||
+               !"весна".equals(ShortSpeechChoice.select("весна",word,16000))) throw new AssertionError("protected term");
+        }
+        if(args.length==1 && "check".equals(args[0])) return;
         BufferedReader reader = new BufferedReader(new InputStreamReader(System.in,StandardCharsets.UTF_8));
         for (String line; (line=reader.readLine())!=null;) {
             String[] p=line.split("\t",-1);

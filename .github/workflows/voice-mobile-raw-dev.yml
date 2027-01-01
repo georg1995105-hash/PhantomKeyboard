@@ -1,7 +1,7 @@
 name: Russian short speech and split-word safety
 on:
   push:
-    branches: [research/voice-fragment-guard-20270101]
+    branches: [research/voice-fragment-case-20270101]
     paths: [research/voice-dual-head/FRAGMENT-ONCE]
 permissions:
   contents: read
@@ -21,9 +21,11 @@ jobs:
           set -euo pipefail
           umask 077
           test "$GITHUB_REPOSITORY" = georg1995105-hash/PhantomKeyboard
-          test "$GITHUB_REF" = refs/heads/research/voice-fragment-guard-20270101
+          test "$GITHUB_REF" = refs/heads/research/voice-fragment-case-20270101
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$GITHUB_RUN_ATTEMPT" = 1
+          javac --release 11 -encoding UTF-8 -d "$RUNNER_TEMP/short-test" src/main/java/pro/veor/phantom/keyboard/ShortSpeechChoice.java research/voice-dual-head/ShortChoiceProbe.java
+          java -cp "$RUNNER_TEMP/short-test" pro.veor.phantom.keyboard.ShortChoiceProbe check
           ROOT="$PWD"
           test "$(cat research/voice-dual-head/FRAGMENT-ONCE)" = "$(git rev-parse HEAD^)"
           WORK="$(mktemp -d "$RUNNER_TEMP/voice-heads.XXXXXXXX")"

@@ -15,7 +15,7 @@ public final class ShortSpeechChoice {
     private static String words(String text) {
         if (text == null || text.length() > 64) return null;
         String s=END.matcher(text.trim()).replaceFirst("");
-        if (!RUSSIAN.matcher(s).matches()) return null;
+        if (!RUSSIAN.matcher(s).matches() || s.codePoints().filter(Character::isUpperCase).count()>1) return null;
         s=Normalizer.normalize(s, Normalizer.Form.NFC).toLowerCase(Locale.ROOT).replace('ё','е');
         for(String w:s.split(" ")) {
             if (PROTECT.matcher(w).matches() || w.endsWith("ович") || w.endsWith("евна") ||
