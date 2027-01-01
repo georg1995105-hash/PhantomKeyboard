@@ -242,11 +242,16 @@ final class VoiceCorrections {
             }
             if(result==null&&before<=sel.end){
                 // Collapsed numeric selection alone is not a proven length change.
-                // Bound the *request* to the original verified voice-owned extent,
-                // before I/O, and decline longer replacements without mutation proof.
+                // Bound the request to the original verified voice-owned extent.
                 String whole=ownedLearningSnapshot(l.owner,ic,start,suffix);
                 result=sel.boundedReplacement(whole);
                 if(result!=null&&before!=sel.start+result.length())result=null;
+            }else if(result==null&&sel.canProbeLonger(before)){
+                // Continuous native selection ownership, exact prefix and full
+                // readable right context prove this local word mutation without
+                // requesting even one char beyond the original insertion.
+                String owned=ownedLearningSnapshot(l.owner,ic,start,l.owner.exact.length()-before);
+                result=sel.boundedLongerReplacement(owned,before);
             }
             long fresh=SystemClock.elapsedRealtime();
             if(fresh>=l.deadline||!sameAutomatic(l.owner,e,ic,fresh)||numericStart!=start||numericEnd!=end){learning=null;return;}
@@ -283,8 +288,15 @@ final class VoiceCorrections {
     private boolean exactEditedAtCursor(Learning l,InputConnection ic,int cursor){
         if(l.selected==null||l.typed==null||ic==null)return false;
         String edited=editedText(l);int before=cursor-l.owner.anchor;
-        return edited.length()<=l.owner.exact.length()&&
-                (before==edited.length()||before==l.selected.start+l.typed.length())&&
+        if(edited.length()>l.owner.exact.length()){
+            // Explicit next-voice confirmation is permitted only at the end of
+            // this observed word, still inside the original owned extent. Never
+            // read the newly extended phrase or infer its length from a cursor.
+            if(before!=l.selected.start+l.typed.length()||!l.selected.canProbeLonger(before))return false;
+            String owned=ownedLearningSnapshot(l.owner,ic,cursor,l.owner.exact.length()-before);
+            return l.typed.equals(l.selected.boundedLongerReplacement(owned,before));
+        }
+        return (before==edited.length()||before==l.selected.start+l.typed.length())&&
                 exactOwnedAtCursor(l.owner,ic,cursor,edited);
     }
     private void observeAutomatic(EditorInfo e,InputConnection ic){

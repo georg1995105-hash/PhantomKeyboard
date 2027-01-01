@@ -43,6 +43,30 @@ final class AutoRules {
         String boundedReplacement(String actual){
             return actual!=null&&actual.length()<=original.length()?replacement(actual):null;
         }
+        // A longer interior word can be inspected only while its cursor and its
+        // complete original right neighbor AND following delimiter still fit
+        // inside the original voice-owned extent. Decide before any editor I/O.
+        boolean canProbeLonger(int cursor){
+            if(original==null||original.length()>MAX_TEXT||start<0||end<=start||
+                    end>=original.length()||original.charAt(end)!=' '||
+                    cursor<=end||cursor>original.length()||cursor-start>MAX_WORD||
+                    original.length()+cursor-end>MAX_TEXT)return false;
+            Matcher right=WORD.matcher(original);right.region(end,original.length());
+            if(!right.find()||!spaces(original,end,right.start())||!safeContext(right.group()))return false;
+            return right.end()-end < original.length()-cursor;
+        }
+        // Never ask for the longer edited phrase. The complete supplied snapshot
+        // is exactly the prior owned extent, including every still-readable
+        // original suffix byte. A longer single lexical word replacing an
+        // originally space-separated span is content mutation, not cursor motion.
+        String boundedLongerReplacement(String owned,int cursor){
+            if(!canProbeLonger(cursor)||owned==null||owned.length()!=original.length()||
+                    !owned.startsWith(original.substring(0,start)))return null;
+            String target=owned.substring(start,cursor);
+            if(!safeWord(target)||target.length()<=end-start)return null;
+            int available=original.length()-cursor;
+            return owned.regionMatches(cursor,original,end,available)?target:null;
+        }
     }
     static final class Change {
         final String original,after,key; final int start,end;

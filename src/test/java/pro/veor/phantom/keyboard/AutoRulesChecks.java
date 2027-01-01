@@ -31,6 +31,39 @@ public final class AutoRulesChecks {
         yes(!AutoRules.learningBounds(extent,s.end+1,suffix),"reject speculative overread before IPC");
         yes(!AutoRules.learningBounds(extent,-1,suffix)&&!AutoRules.learningBounds(extent,s.end,-1)&&
                 !AutoRules.learningBounds(extent,Integer.MAX_VALUE,100),"invalid/overflow bounds rejected");
+        // Longer replacement must prove a single lexical mutation and complete
+        // right context while reading EXACTLY the prior voice-owned extent.
+        String longRaw="мы слушали слово очень спокойно";
+        int ls=longRaw.indexOf("слово");
+        AutoRules.Selection longSel=AutoRules.select(longRaw,ls,ls+5);
+        String longFixed=longRaw.substring(0,ls)+"словечко"+longRaw.substring(ls+5);
+        int lc=ls+"словечко".length(),le=longRaw.length();
+        String owned=longFixed.substring(0,le);
+        yes(longSel!=null&&longSel.canProbeLonger(lc)&&AutoRules.learningBounds(le,lc,le-lc),"longer read strictly original extent");
+        yes("словечко".equals(longSel.boundedLongerReplacement(owned,lc)),"longer interior word mutation with complete right neighbor");
+        yes(longSel.boundedLongerReplacement(longFixed,lc)==null&&longSel.boundedLongerReplacement(owned.substring(0,le-1),lc)==null,"overread and incomplete snapshots denied");
+        yes(longSel.boundedLongerReplacement(longRaw,lc)==null&&longSel.boundedLongerReplacement(owned,lc-1)==null,"mere cursor movement or partial word denied");
+        yes(longSel.boundedLongerReplacement("я"+owned.substring(1),lc)==null&&longSel.boundedLongerReplacement(owned.substring(0,lc)+" и"+owned.substring(lc+2),lc)==null,"changed prefix/right context denied");
+        yes(!longSel.canProbeLonger(le+1)&&!longSel.canProbeLonger(longSel.end)&&!longSel.canProbeLonger(Integer.MAX_VALUE),"nonowned/cursor-only bounds denied before IPC");
+        String edge="мы слушали слово очень.";
+        int es=edge.indexOf("слово");
+        AutoRules.Selection edgeSel=AutoRules.select(edge,es,es+5);
+        yes(edgeSel!=null&&!edgeSel.canProbeLonger(es+6),"complete right-context delimiter must remain owned");
+        String critical=longRaw.substring(0,ls)+"нельзя"+longRaw.substring(ls+5);
+        yes(longSel.boundedLongerReplacement(critical.substring(0,le),ls+6)==null,"longer negation denied");
+        String digits=longRaw.substring(0,ls)+"123456"+longRaw.substring(ls+5);
+        yes(longSel.boundedLongerReplacement(digits.substring(0,le),ls+6)==null,"longer numeric token denied");
+        CorrectionMemory longer=CorrectionMemory.empty();
+        yes(longer.learnAuto(longSel,"словечко")==longer,"longer opt-in still required");
+        longer=longer.toggleAuto(true,true).learnAuto(longSel,"словечко").learnAuto(longSel,"словечко");
+        yes(longer.auto.apply(longRaw)==null,"longer two confirmations still insufficient");
+        longer=longer.learnAuto(longSel,"словечко");
+        AutoRules.Change longChange=longer.auto.apply(longRaw);
+        yes(longChange!=null&&longFixed.equals(longChange.after)&&!longChange.openAfter(longRaw.substring(0,ls+1)),"longer rule exact context and no settled-word rewriting");
+        yes(longer.auto.apply("мы слушали слово совсем спокойно")==null&&longer.auto.apply("слово")==null&&longer.auto.apply(longRaw+" и "+longRaw)==null,"longer stale/different/multiple contexts fail closed");
+        yes(longer.rejectAuto(longChange.key).auto.apply(longRaw)==null,"longer undo blocks exact rule");
+        yes(!AutoRules.completionReady(1000,1300,4000,false)&&!AutoRules.finalNumeric(lc,lc,lc,true),"no passive/unfinished longer confirmation");
+        System.out.println("LONGER_OWNED_CONTEXT_CHECKS_PASS");
         yes(AutoRules.select("гранат",0,6)==null&&AutoRules.select("отметь. гранат на схеме",8,14)==null,"no isolated/cross sentence substitution");
         yes(AutoRules.select(raw,start+1,start+6)==null,"partial selection denied");
         yes(AutoRules.eligibleOwnedText(raw)&&!AutoRules.eligibleOwnedText("гранат")&&!AutoRules.eligibleOwnedText(raw+" user@example.test"),"retain only potentially eligible owned words");
