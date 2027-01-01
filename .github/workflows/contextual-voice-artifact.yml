@@ -1,0 +1,42 @@
+name: Public contextual voice helper
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  context:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile only the owned local contextual helper and its targeted rule checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME/platforms/android-35/android.jar"
+          test -r "$sdk"
+          python3 -m py_compile tools/integrate_voice_session.py tools/integrate_contextual_voice.py
+          classes="$RUNNER_TEMP/contextual-helper-classes"
+          tests="$RUNNER_TEMP/contextual-helper-tests"
+          out="$RUNNER_TEMP/owned-contextual-corrections"
+          mkdir -p "$classes" "$tests" "$out"
+          src=src/main/java/pro/veor/phantom/keyboard
+          javac -encoding UTF-8 --release 11 -cp "$sdk" -d "$classes" \
+            "$src/AutoRules.java" "$src/CorrectionMemory.java" "$src/CorrectionScope.java" \
+            "$src/CorrectionStore.java" "$src/VoiceCorrections.java" "$src/ContextualCorrections.java"
+          jar --create --no-manifest --date=2026-01-01T00:00:00Z --file "$out/contextual-corrections.jar" -C "$classes" .
+          javac -encoding UTF-8 --release 11 -cp "$out/contextual-corrections.jar:$sdk" -d "$tests" \
+            src/test/java/pro/veor/phantom/keyboard/AutoRulesChecks.java
+          java -ea -cp "$tests:$out/contextual-corrections.jar:$sdk" pro.veor.phantom.keyboard.AutoRulesChecks
+          python3 -c 'import sys,zipfile; p=sys.argv[1]; z=zipfile.ZipFile(p); n=[v for v in z.namelist() if not v.endswith("/")]; roots={"AutoRules","CorrectionMemory","CorrectionScope","CorrectionStore","VoiceCorrections","ContextualCorrections"}; prefix="pro/veor/phantom/keyboard/"; observed={v[len(prefix):].split("$")[0].removesuffix(".class") for v in n}; assert all(v.startswith(prefix) and v.endswith(".class") for v in n) and observed==roots and len(n)==len(set(n)); print("CONTEXTUAL_HELPER_CLASS_SET_PASS",len(n))' "$out/contextual-corrections.jar"
+          cp tools/integrate_voice_session.py tools/integrate_contextual_voice.py "$out/"
+          test "$(du -sb "$out" | cut -f1)" -lt 128000
+          (cd "$out"; sha256sum contextual-corrections.jar integrate_voice_session.py integrate_contextual_voice.py > SHA256SUMS; cat SHA256SUMS)
+      - name: Preserve the owned voice source integration and compiled correction helper
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: owned-contextual-corrections
+          path: ${{ runner.temp }}/owned-contextual-corrections/
+          if-no-files-found: error
+          retention-days: 7

@@ -539,7 +539,7 @@ final class VoiceCorrections {
                     } else if(id==8&&state.memory!=null){
                         boolean on=!state.memory.autoEnabled();closeAutomatic();
                         setAutoChoice(on,on?"Автоисправления включены":"Автоисправления выключены");
-                    } else if(id==9)automaticTap();
+                    } else if(id==9){if(automaticTap())changed.run();}
                     else if(id==3)offer(route);
                     else if(id==4)learn(route);
                     else if(id==5)chooseDelete(route);
