@@ -145,16 +145,23 @@ def synthetic_short():
     return out
 
 # No access to reference labels, groups or prior recognition errors in routing.
-LOCKED=set(NUM)|set(q.NEG)|set("да нет ни или без кроме нуль обе оба однажды двое трое сотня полтора плюс минус кодекс гитхаб андроид питон фантом гугл гборд сброс заброс запрос".split())
-STEMS=("нул","одн","перв","втор","трет","дву","две","два","трё","тре","четыр","пят","шест","сем","вос","девят","десят","двадц","тридц","сорок","полт","ста","сто","сот","тысяч","милли","нельз","никог","никак","ниче","нескол")
-def ordinary(text):
-    word=text.strip().rstrip('.,!').casefold()
-    return (bool(re.fullmatch('[а-яё]{3,}',word)) and word not in LOCKED and
-        not word.startswith(STEMS) and not re.search('[А-ЯЁ].*[А-ЯЁ]',text) and
-        not word.endswith(('ович','евич','евна','овна','енко')))
+_CHOICE=None
 def choose(base,second):
-    if not ordinary(base) or not ordinary(second) or q.tokens(base)==q.tokens(second):return base
-    return second
+    global _CHOICE
+    if _CHOICE is None:
+        _CHOICE=subprocess.Popen(['java','-cp',os.environ['STUDY_CONFIDENCE_CP'],
+            'pro.veor.phantom.keyboard.ShortChoiceProbe'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,bufsize=1)
+        def done():
+            if _CHOICE.poll() is None:
+                _CHOICE.stdin.close()
+                try:_CHOICE.wait(timeout=3)
+                except subprocess.TimeoutExpired:_CHOICE.kill();_CHOICE.wait()
+        atexit.register(done)
+    enc=lambda s:base64.b64encode(s.encode('utf-8')).decode('ascii')
+    _CHOICE.stdin.write(enc(base)+'\t'+enc(second)+'\n');_CHOICE.stdin.flush()
+    reply=_CHOICE.stdout.readline()
+    check(reply.startswith('=') and reply.endswith('\n'),'exact Java choice transport')
+    return base64.b64decode(reply[1:-1],validate=True).decode('utf-8')
 
 def stresses(dev):
     rows=[]
@@ -183,9 +190,9 @@ def evaluate(cases,current,raw,mode):
     for i,((g,r,p),(base,bt),digest) in enumerate(zip(cases,old,roster),1):
         q.remaining();check(q.sha(p)==digest,'identical before/after PCM')
         short=use_raw(p)
-        if short and ordinary(bt):
+        if short:
             t,ms=raw_result(a,p)
-            t=choose(bt,t)
+            start=time.perf_counter();t=choose(bt,t);ms+=(time.perf_counter()-start)*1000
             new=metric(r,t,g);new['ms']=ms+base['ms']
         else:new=base.copy()
         rows.append({'group':g,'seconds':len(p)/32000,'eligible':short,'BASE':base,'ROUTE':new})
@@ -222,7 +229,10 @@ def evaluate(cases,current,raw,mode):
     lex=b['lexical_errors']-r['lexical_errors'];sem=b['semantic_errors']-r['semantic_errors']
     phrase=rep['public_phrases'];phrase_ok=phrase['ROUTE']['lexical_errors']<=phrase['BASE']['lexical_errors'] and phrase['ROUTE']['semantic_errors']<=phrase['BASE']['semantic_errors']
     print('GUARDED_DEV_METRICS',mode,'words',b['WER_pct'],r['WER_pct'],'gains',lex,sem,'losses',reg,lost,fabricated,'timing',latency,'phrases',phrase_ok,flush=True)
-    pass0=(lex>=max(4,math.ceil(.1*b['lexical_errors'])) and sem>=max(2,math.ceil(.1*b['semantic_errors'])) and phrase_ok and reg==0 and lost==0 and fabricated==0 and latency[1]<=max(150,1.25*latency[0]))
+    no_stress_loss=all(sum(x['ROUTE'][k] for x in rows if x['group']==g)<=sum(x['BASE'][k] for x in rows if x['group']==g)
+        for k in ('semantic_errors','D') for g in ('quiet_edges','pause','public_phrases','public_single_words'))
+    print('FRAGMENT_CHECK',mode,'stress',no_stress_loss,'no_extra_deletions',flush=True)
+    pass0=(no_stress_loss and lex>=max(4,math.ceil(.1*b['lexical_errors'])) and sem>=max(2,math.ceil(.1*b['semantic_errors'])) and phrase_ok and reg==0 and lost==0 and fabricated==0 and latency[1]<=max(150,1.25*latency[0]))
     ms={'base_load':old_load,'raw_load':new_load,'return_base_load':return_load}
     print('RAW_MOBILE_ROUTE_RESULT',json.dumps({'phase':mode,'rows':len(rows),'eligible':len(short),'same_exact_long_results':True,'one_recognizer_at_a_time':True,'critical_regressions':reg,'additional_empty':lost,'additional_false_non_speech':fabricated,'short_lexical_gain':lex,'short_semantic_gain':sem,'short_phrase_no_regression':phrase_ok,'short_p95_ms':latency,'cold_sequential_loads':ms,'dev_or_held_gate_pass':pass0,'groups':rep},sort_keys=True),flush=True)
     return pass0
