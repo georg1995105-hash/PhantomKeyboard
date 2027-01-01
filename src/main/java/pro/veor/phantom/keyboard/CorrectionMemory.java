@@ -130,10 +130,19 @@ final class CorrectionMemory {
         AutoRules next=auto.reject(key);
         return next==auto?this:new CorrectionMemory(enabled,pairs,autoChoice,next);
     }
-    void write(DataOutputStream out)throws IOException{
-        out.writeUTF(VERSION);out.writeBoolean(enabled);out.writeInt(pairs.size());
+    CorrectionMemory manualOnly(){return new CorrectionMemory(enabled,pairs);}
+    CorrectionMemory automaticOnly(){return new CorrectionMemory(false,Collections.emptyMap(),autoChoice,auto);}
+    CorrectionMemory withAutomatic(CorrectionMemory other){
+        if(other==null||other.enabled||other.size()!=0)return null;
+        return new CorrectionMemory(enabled,pairs,other.autoChoice,other.auto);
+    }
+    private void writePairs(DataOutputStream out,String header)throws IOException{
+        out.writeUTF(header);out.writeBoolean(enabled);out.writeInt(pairs.size());
         for(Map.Entry<String,String> e:pairs.entrySet()){out.writeUTF(e.getKey());out.writeUTF(e.getValue());}
-        out.writeByte(autoChoice);auto.write(out);
+    }
+    void writeLegacy(DataOutputStream out)throws IOException{writePairs(out,LEGACY);}
+    void write(DataOutputStream out)throws IOException{
+        writePairs(out,VERSION);out.writeByte(autoChoice);auto.write(out);
     }
     static CorrectionMemory read(byte[] raw)throws IOException{
         if(raw==null||raw.length>BYTES)throw new IOException("Bound");

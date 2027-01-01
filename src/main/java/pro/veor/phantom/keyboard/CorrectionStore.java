@@ -11,7 +11,8 @@ import java.nio.channels.*;
 final class CorrectionStore {
     static final String NAME="phantom-qa28-corrections-v1.bin";
     private static final Object LOCK=new Object();
-    private final AtomicFile file;
+    static final String AUTO_NAME="phantom-contextual-rules-v2.bin";
+    private final AtomicFile file,automatic;
     private final File guard;
     CorrectionStore(Context ctx)throws IOException{
         File root=ctx.getNoBackupFilesDir().getCanonicalFile();
@@ -19,9 +20,12 @@ final class CorrectionStore {
         guard=new File(root,NAME+".lock");
         if(!path.equals(path.getCanonicalFile())||!guard.equals(guard.getCanonicalFile()))
             throw new IOException("Unexpected path");
-        file=new AtomicFile(path);
+        File rules=new File(root,AUTO_NAME);
+        if(!rules.equals(rules.getCanonicalFile()))throw new IOException("Unexpected rules path");
+        file=new AtomicFile(path);automatic=new AtomicFile(rules);
     }
-    private boolean missing(){
+    private boolean missing(){return missing(file)&&missing(automatic);}
+    private static boolean missing(AtomicFile file){
         return !file.getBaseFile().exists()&&!new File(file.getBaseFile()+".bak").exists()&&
                 !new File(file.getBaseFile()+".new").exists();
     }
@@ -49,6 +53,14 @@ final class CorrectionStore {
         }
     }
     private CorrectionMemory readLocked(){
+        CorrectionMemory manual=readPart(file);
+        if(manual==null||missing(automatic))return manual;
+        CorrectionMemory rules=readPart(automatic);
+        if(rules==null||rules.enabled||rules.size()!=0||rules.autoChoice==CorrectionMemory.AUTO_UNSET)
+            return null;
+        return manual.withAutomatic(rules);
+    }
+    private static CorrectionMemory readPart(AtomicFile file){
         try(InputStream in=file.openRead()){
             ByteArrayOutputStream out=new ByteArrayOutputStream();byte[] b=new byte[1024];
             for(int n;(n=in.read(b))!=-1;){
@@ -56,7 +68,7 @@ final class CorrectionStore {
                 out.write(b,0,n);
             }
             return CorrectionMemory.read(out.toByteArray());
-        }catch(FileNotFoundException ex){return missing()?CorrectionMemory.empty():null;}
+        }catch(FileNotFoundException ex){return missing(file)?CorrectionMemory.empty():null;}
         catch(IOException|RuntimeException ex){return null;}
     }
     boolean save(CorrectionMemory expected,CorrectionMemory memory){
@@ -66,17 +78,36 @@ final class CorrectionStore {
         if(expected==null||memory==null)return new Access(null,false);
         synchronized(LOCK){
             return Access.guarded(guard,()->CorrectionMemory.same(expected,readLocked())&&
-                    writeLocked(memory)?memory:null);
+                    writeLocked(expected,memory)?memory:null);
         }
     }
-    private boolean writeLocked(CorrectionMemory memory){
+    // Keep the installed version's exact suggestions format. A newer rule
+    // file never contains manual pairs, and the previous reader ignores it.
+    // The guard covers both files. Revocations are committed before manual
+    // switches, so an interrupted dual update cannot enable learning.
+    private boolean writeLocked(CorrectionMemory before,CorrectionMemory memory){
+        CorrectionMemory incoming=memory.automaticOnly();
+        CorrectionMemory manual=readPart(file);
+        if(manual==null)return false;
+        boolean combined=manual.autoChoice!=CorrectionMemory.AUTO_UNSET;
+        if(!CorrectionMemory.same(before.automaticOnly(),incoming)||combined){
+            if(incoming.autoChoice==CorrectionMemory.AUTO_UNSET)return false;
+            if(!writePart(automatic,incoming,false))return false;
+        }
+        if(combined||!CorrectionMemory.same(before.manualOnly(),memory.manualOnly())){
+            if(!writePart(file,memory.manualOnly(),true))return false;
+        }
+        return CorrectionMemory.same(readLocked(),memory);
+    }
+    private static boolean writePart(AtomicFile file,CorrectionMemory memory,boolean legacy){
         FileOutputStream out=null;
         try{
             out=file.startWrite();
             DataOutputStream d=new DataOutputStream(out);
-            memory.write(d);d.flush();
+            if(legacy)memory.writeLegacy(d);else memory.write(d);
+            d.flush();
             file.finishWrite(out);out=null;
-            return CorrectionMemory.same(readLocked(),memory);
+            return CorrectionMemory.same(readPart(file),memory);
         }catch(IOException|RuntimeException ex){
             if(out!=null)try{file.failWrite(out);}catch(RuntimeException ignored){}
             return false;
@@ -88,6 +119,7 @@ final class CorrectionStore {
         synchronized(LOCK){
             try(RandomAccessFile g=new RandomAccessFile(guard,"rw");FileLock lock=g.getChannel().tryLock()){
                 if(lock==null||!CorrectionMemory.same(expected,readLocked()))return false;
+                automatic.delete();if(!missing(automatic))return false;
                 file.delete();return missing();
             }catch(IOException|RuntimeException ex){return false;}
         }

@@ -104,6 +104,19 @@ public final class AutoRulesChecks {
         yes(AutoRules.select("гранат",0,6)==null&&AutoRules.select("отметь. гранат на схеме",8,14)==null,"no isolated/cross sentence substitution");
         yes(AutoRules.select(raw,start+1,start+6)==null,"partial selection denied");
         yes(AutoRules.eligibleOwnedText(raw)&&!AutoRules.eligibleOwnedText("гранат")&&!AutoRules.eligibleOwnedText(raw+" user@example.test"),"retain only potentially eligible owned words");
+        yes(AutoRules.atCaret(raw,start)==null&&AutoRules.atCaret(raw,start+6)!=null&&
+                AutoRules.atCaret(raw,start+6).key.equals(s.key)&&AutoRules.atCaret("не "+raw,start+9)==null,
+                "caret binds the exact safe interior word only");
+        yes("гранит".equals(s.caretReplacement(fixed,start+6,start+6))&&
+                "гранит".equals(s.caretReplacement(fixed,start+5,start+5))&&
+                s.caretReplacement(raw,start+6,start+6)==null&&
+                s.caretReplacement("отметь гранит на стене",start+6,start+6)==null&&
+                s.caretReadAfter(start+6,raw.length()+1)<0&&
+                s.caretReadAfter(start+6,Integer.MAX_VALUE)<0,
+                "caret motion, changed suffix and out of range cursors decline");
+        yes("словечко".equals(longSel.caretReplacement(owned,ls+5,lc))&&
+                longSel.caretReadAfter(ls+5,lc)==le-lc,
+                "longer caret correction stays inside original range");
         CorrectionMemory old=CorrectionMemory.read(legacy(true));
         yes(old.enabled&&!old.autoEnabled()&&old.autoChoice==CorrectionMemory.AUTO_UNSET&&old.auto.size()==0&&"гранит".equals(old.suggestion("гранат")),"legacy suggestions preserved, no automatic consent");
         yes(CorrectionMemory.read(legacy(false)).autoChoice==CorrectionMemory.AUTO_UNSET,"disabled legacy not opted in");
@@ -127,6 +140,13 @@ public final class AutoRulesChecks {
         yes(m.auto.apply(raw+" 123")==null,"numeric/technical sentence denied");
         for(String bad:new String[]{"нет","неверно","пять","двадцать","минус","плюс","полтора","двоих","троих","Анна","Codex","42","пиздец","блять","ебать"})
             yes(!AutoRules.safeWord(bad),"protected token "+bad);
+        ByteArrayOutputStream compat=new ByteArrayOutputStream();
+        CorrectionMemory joined=old.withAutomatic(m.automaticOnly());
+        joined.manualOnly().writeLegacy(new DataOutputStream(compat));
+        yes(java.util.Arrays.equals(legacy(true),compat.toByteArray()),"old dictionary bytes stay exact");
+        CorrectionMemory rulesOnly=CorrectionMemory.read(encode(m.automaticOnly()));
+        yes(rulesOnly.size()==0&&!rulesOnly.enabled&&CorrectionMemory.same(joined,old.withAutomatic(rulesOnly))&&
+                old.withAutomatic(joined)==null,"no manual pairs in the second file, prevent profile mix-ups");
         storageContention(m,c);
         for(String number:new String[]{"девяносто","девяноста","девяностому","четвёртый","четвертый","четвёртого",
                 "четвертого","четвёртую","четвёрка","четвёрками","четверых","седьмой","седьмых","седьмого",

@@ -78,6 +78,23 @@ final class AutoRules {
             if(!right.find()||!spaces(original,end,right.start())||!safeContext(right.group()))return false;
             return right.end()-end < original.length()-cursor;
         }
+        // Original caret and current caret delimit a local edit. The complete
+        // text after the original caret must still match, up to the owned bound.
+        int caretReadAfter(int tap,int cursor){
+            if(tap<=start||tap>end||cursor<start||cursor>original.length())return -1;
+            int newEnd=end+cursor-tap;
+            if(newEnd-start<3||newEnd-start>MAX_WORD)return -1;
+            if(newEnd>end&&!canProbeLonger(newEnd))return -1;
+            return original.length()-Math.max(tap,cursor);
+        }
+        String caretReplacement(String owned,int tap,int cursor){
+            int after=caretReadAfter(tap,cursor);
+            if(after<0||owned==null||owned.length()!=cursor+after||
+                    !owned.regionMatches(cursor,original,tap,after))return null;
+            int newEnd=end+cursor-tap;
+            String value=newEnd>end?boundedLongerReplacement(owned,newEnd):boundedReplacement(owned);
+            return value!=null&&value.length()==newEnd-start?value:null;
+        }
         // Never ask for the longer edited phrase. The complete supplied snapshot
         // is exactly the prior owned extent, including every still-readable
         // original suffix byte. A longer single lexical word replacing an
@@ -191,6 +208,16 @@ final class AutoRules {
     }
     // Both adjacent spoken words must be present in the same sentence; not an isolated
     // valid-word pair even if the user has corrected it many times elsewhere.
+    /** A caret only proposes one interior word. It never proves who made a change. */
+    static Selection atCaret(String text,int cursor){
+        if(!safeText(text)||cursor<=0||cursor>=text.length())return null;
+        List<Word> all=words(text);
+        for(int i=1;i+1<all.size();i++){
+            Word w=all.get(i);
+            if(w.start<cursor&&cursor<=w.end)return selectedWord(text,all,i);
+        }
+        return null;
+    }
     static Selection select(String text,int start,int end){
         if(!safeText(text)||start<0||end>text.length()||start>=end)return null;
         List<Word> a=words(text);
