@@ -1,8 +1,8 @@
-name: Single-pass emission settings on public speech
+name: Conservative interior pause study on public speech
 on:
   push:
-    branches: [research/voice-emissions-20270101]
-    paths: [research/voice-dual-head/EMISSION-ONCE]
+    branches: [research/voice-interior-20270101]
+    paths: [research/voice-dual-head/INTERIOR-ONCE]
 permissions:
   contents: read
 jobs:
@@ -21,11 +21,11 @@ jobs:
           set -euo pipefail
           umask 077
           test "$GITHUB_REPOSITORY" = georg1995105-hash/PhantomKeyboard
-          test "$GITHUB_REF" = refs/heads/research/voice-emissions-20270101
+          test "$GITHUB_REF" = refs/heads/research/voice-interior-20270101
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$GITHUB_RUN_ATTEMPT" = 1
           ROOT="$PWD"
-          test "$(cat research/voice-dual-head/EMISSION-ONCE)" = "$(git rev-parse HEAD^)"
+          test "$(cat research/voice-dual-head/INTERIOR-ONCE)" = "$(git rev-parse HEAD^)"
           WORK="$(mktemp -d "$RUNNER_TEMP/voice-heads.XXXXXXXX")"
           trap 'rm -rf -- "$WORK"' EXIT
           mkdir "$WORK/wheels"
@@ -57,6 +57,6 @@ jobs:
           "$PY" -m pip check
           cd "$WORK"
           mkdir "$WORK/confidence"
-          javac --release 11 -encoding UTF-8 -d "$WORK/confidence" "$ROOT/src/main/java/pro/veor/phantom/keyboard/SingleFinalConfidence.java" "$ROOT/research/voice-dual-head/MobileConfidenceProbe.java"
+          javac --release 11 -encoding UTF-8 -d "$WORK/confidence" "$ROOT/src/main/java/pro/veor/phantom/keyboard/SingleFinalConfidence.java" "$ROOT/research/voice-dual-head/MobileConfidenceProbe.java" "$ROOT/research/voice-dual-head/QuietInterior.java" "$ROOT/research/voice-dual-head/QuietProbe.java"
           export STUDY_CONFIDENCE_CP="$WORK/confidence"
-          "$PY" -u "$ROOT/research/voice-dual-head/emissions.py"
+          "$PY" -u "$ROOT/research/voice-dual-head/pause_interior.py"
