@@ -1,12 +1,13 @@
-name: Public mobile RAW head compatibility and fixed short routing
+name: Public protected short speech comparison
 on:
   push:
-    branches: [research/voice-mobile-raw-dev-20270101]
-    paths: [research/voice-dual-head/MOBILE-ONCE]
+    branches: [research/voice-guarded-acoustic-20270101]
+    paths: [research/voice-dual-head/GUARDED-ONCE]
 permissions:
   contents: read
 jobs:
   compare:
+    if: github.event.repository.private == false && github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -20,11 +21,11 @@ jobs:
           set -euo pipefail
           umask 077
           test "$GITHUB_REPOSITORY" = georg1995105-hash/PhantomKeyboard
-          test "$GITHUB_REF" = refs/heads/research/voice-mobile-raw-dev-20270101
+          test "$GITHUB_REF" = refs/heads/research/voice-guarded-acoustic-20270101
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$GITHUB_RUN_ATTEMPT" = 1
           ROOT="$PWD"
-          test "$(cat research/voice-dual-head/MOBILE-ONCE)" = "$(git rev-parse HEAD^)"
+          test "$(cat research/voice-dual-head/GUARDED-ONCE)" = "$(git rev-parse HEAD^)"
           WORK="$(mktemp -d "$RUNNER_TEMP/voice-heads.XXXXXXXX")"
           trap 'rm -rf -- "$WORK"' EXIT
           mkdir "$WORK/wheels"
@@ -58,4 +59,4 @@ jobs:
           mkdir "$WORK/confidence"
           javac --release 11 -encoding UTF-8 -d "$WORK/confidence" "$ROOT/src/main/java/pro/veor/phantom/keyboard/SingleFinalConfidence.java" "$ROOT/research/voice-dual-head/MobileConfidenceProbe.java"
           export STUDY_CONFIDENCE_CP="$WORK/confidence"
-          "$PY" -u "$ROOT/research/voice-dual-head/mobile_raw.py"
+          "$PY" -u "$ROOT/research/voice-dual-head/guarded.py"
