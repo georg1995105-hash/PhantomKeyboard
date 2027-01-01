@@ -1,0 +1,30 @@
+name: Owned voice exact D8 descriptor evidence
+on:
+  push:
+    branches: [research/voice-dex-shape-20270102]
+    paths: [research/voice-dex-shape/DEX-ONCE]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    if: github.event.repository.private == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Exact owned artifacts only, no APK or private data
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = georg1995105-hash/PhantomKeyboard
+          test "$GITHUB_REF" = refs/heads/research/voice-dex-shape-20270102
+          test "$(cat research/voice-dex-shape/DEX-ONCE)" = "$(git rev-parse HEAD^)"
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          if [ ! -f "$ANDROID_HOME/platforms/android-35/android.jar" ]; then sdkmanager "platforms;android-35"; fi
+          python3 -I -B research/voice-dex-shape/dex_probe.py
