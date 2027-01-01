@@ -11,6 +11,13 @@ public final class AutoRulesChecks {
         d.writeUTF("PHANTOM-CORRECTIONS-1");d.writeBoolean(on);d.writeInt(1);
         d.writeUTF("гранат");d.writeUTF("гранит");d.flush();return b.toByteArray();
     }
+    private static CorrectionMemory broadV2(String key,String target,int count)throws Exception{
+        ByteArrayOutputStream b=new ByteArrayOutputStream();DataOutputStream d=new DataOutputStream(b);
+        d.writeUTF("PHANTOM-CORRECTIONS-2");d.writeBoolean(true);d.writeInt(1);
+        d.writeUTF("гранат");d.writeUTF("гранит");d.writeByte(CorrectionMemory.AUTO_ON);
+        d.writeInt(1);d.writeUTF(key);d.writeUTF(target);d.writeByte(count);d.flush();
+        return CorrectionMemory.read(b.toByteArray());
+    }
     public static void main(String[] args)throws Exception{
         yes(!AutoRules.completionReady(1000,3000,4000,false),"pause never teaches");
         yes(!AutoRules.completionReady(1000,1100,4000,true),"unsettled text never teaches");
@@ -98,6 +105,47 @@ public final class AutoRulesChecks {
         yes(!new String(encode(m),java.nio.charset.StandardCharsets.UTF_8).contains("отметь"),"raw context not persisted");
         yes(!m.toggleAuto(false,true).autoEnabled(),"explicit off");
         yes(m.reset(true).auto.size()==0,"delete all removes auto");
+        // One cursor inside this generation's owned extent. Unrelated or ambiguous composition abstains.
+        yes(AutoRules.voiceCursor(7,7,7,-1,-1)&&AutoRules.voiceCursor(7,12,12,7,12),"bounded voice cursor");
+        yes(!AutoRules.voiceCursor(-1,7,7,-1,-1)&&!AutoRules.voiceCursor(7,6,6,-1,-1)&&
+            !AutoRules.voiceCursor(7,7,8,-1,-1)&&!AutoRules.voiceCursor(7,12,12,6,12)&&
+            !AutoRules.voiceCursor(7,12,12,8,13)&&!AutoRules.voiceCursor(7,12,12,8,-1)&&
+            !AutoRules.voiceCursor(0,Integer.MAX_VALUE,Integer.MAX_VALUE,-1,-1),"stale or foreign callback");
+        for(String bad:new String[]{"ноль","нолём","обе","обеим","дюжину","полсотни","триллион",
+                "иван","ивану","анна","анну","алексей","сергей","пётр","алиса","иванович",
+                "отменить","откажись","запрещено","выключи"}){
+            yes(!AutoRules.safeWord(bad)&&m.learnAuto(s,bad)==m,"protected target "+bad);
+            yes(!AutoRules.eligibleOwnedText(raw+" завтра "+bad),"distant protected token "+bad);
+        }
+        for(String text:new String[]{"не надо "+raw,raw+" но нельзя",raw+" и ноль",raw+" у Анны",
+                raw+" у анны",raw+" номер договора",raw+" на завтра",raw+" позже","сегодня "+raw,
+                "Отметь гранат на схеме","отметь? гранат на схеме","отметь гранат на чертеже",
+                "отметь гранат на Схеме","отметь гранат на схеме!","отметь  гранат на схеме"})
+            yes(m.auto.apply(text)==null,"exact utterance, case, punctuation and scope");
+        yes(AutoRules.select(raw+" и "+raw,start,start+6)==null,"repeated target cannot teach");
+        yes(AutoRules.select(raw+" у Петра",start,start+6)==null,"no teaching around names");
+        yes(AutoRules.select(raw+" но не сегодня",start,start+6)==null,"distant negation cannot teach");
+        yes(AutoRules.select(raw+" номер пять",start,start+6)==null,"distant number cannot teach");
+        yes(!AutoRules.eligibleOwnedText("Сегодня Анна гуляет тихо"),"name protected even when not selected");
+        yes(AutoRules.eligibleOwnedText("Отметь гранат на схеме"),"common sentence opener supported");
+        CorrectionMemory oldRule=broadV2(s.legacyKey,"гранит",3);
+        yes(oldRule.autoEnabled()&&oldRule.auto.apply(raw)==null&&"гранит".equals(oldRule.suggestion("гранат")),
+            "legacy local pair and choice survive, old broad rule cannot fire");
+        CorrectionMemory confirmed=oldRule.learnAuto(s,"гранит").learnAuto(s,"гранит");
+        yes(confirmed.auto.apply(raw)==null,"broad matches cannot supply prior exact confirmations");
+        confirmed=confirmed.learnAuto(s,"гранит");
+        yes(confirmed.auto.apply(raw)!=null&&confirmed.auto.size()==1,"relearned exact rule replaces broad record");
+        CorrectionMemory previouslyBlocked=broadV2(s.legacyKey,"",0);
+        yes(previouslyBlocked.learnAuto(s,"гранит")==previouslyBlocked,"existing Undo block survives key upgrade");
+        CorrectionMemory sensitive=broadV2(s.legacyKey,"анна",3);
+        yes(sensitive.auto.apply(raw)==null&&"гранит".equals(sensitive.suggestion("гранат")),
+            "new exclusions never invalidate old manual profile");
+        CorrectionMemory rejected=CorrectionMemory.read(encode(confirmed.rejectAuto(s.key)));
+        yes(rejected.auto.apply(raw)==null&&rejected.learnAuto(s,"гранит")==rejected,
+            "persisted Undo block prevents immediate or learned reapplication");
+        String stored=new String(encode(confirmed),java.nio.charset.StandardCharsets.UTF_8);
+        yes(!stored.contains("отметь")&&!stored.contains("схеме"),"no plaintext context in storage");
+        System.out.println("EXACT_OWNED_CONTEXT_CHECKS_PASS");
         System.out.println("AUTO_RULES_SOURCE_CHECKS_PASS");
     }
 }

@@ -32,7 +32,9 @@ SELECTION_RECEIVER = r'''
                     if(!(child instanceof VoicePanel))continue;
                     VoicePanel panel=(VoicePanel)child;
                     if(panel.ime!=service||panel.nativeFrame!=frame||!panel.present())continue;
-                    if(match!=null&&match!=panel)return;
+                    if(match!=null&&match!=panel){
+                        match.corrections.close();panel.corrections.close();return;
+                    }
                     match=panel;
                 }
             }
@@ -41,6 +43,7 @@ SELECTION_RECEIVER = r'''
             InputConnection ic=service.getCurrentInputConnection();
             if(e!=null&&ic!=null&&match.ime==service&&match.present())
                 match.corrections.nativeSelection(e,ic,oldStart,oldEnd,newStart,newEnd,composingStart,composingEnd);
+            else match.corrections.close();
         }catch(RuntimeException|LinkageError|OutOfMemoryError ignored){
             // Optional local learning must never fail the original native callback.
         }
@@ -59,6 +62,12 @@ def integrate(panel,speech):
         "        corrections = new ContextualCorrections(ime, main, this::present, () -> session==null,\n","context owner creation")
     anchor="    private static final WeakHashMap<View, Discovery> DISCOVERIES = new WeakHashMap<>();\n"
     p=replace_once(p,anchor,anchor+SELECTION_RECEIVER,"one numeric receiver")
+    # Remember the owner's arrow even if the editor declines Send or a later
+    # callback clears sendRequested. The native send policy stays unchanged.
+    p=replace_once(p,"        private long deliveryId;\n",
+        "        private long deliveryId;\n        private boolean contextualSendAttempt;\n","explicit arrow latch")
+    p=replace_once(p,"            s.sendRequested=arrow&&canSend(s.editor);\n",
+        "            s.contextualSendAttempt|=arrow;\n            s.sendRequested=arrow&&canSend(s.editor);\n","preserve owner intent")
     def next_voice(b):
         b=replace_once(b,"        closeDiagnosticPopup();corrections.close();\n",
             "        closeDiagnosticPopup();\n","retain candidate until valid next voice")
@@ -67,8 +76,10 @@ def integrate(panel,speech):
         old="        if (!allowed(e) || ic == null || (diagnostic&&!CorrectionScope.allowed(e))) { if(diagnostic)diagnosticRejected(e,ic,-1,10);refresh(); return; }\n"
         new="""        if (!allowed(e) || ic == null || (diagnostic&&!CorrectionScope.allowed(e))) { corrections.close();if(diagnostic)diagnosticRejected(e,ic,-1,10);refresh(); return; }
         if(!diagnostic)corrections.confirmBeforeNextVoice(e,ic);
-        corrections.close();
+        else corrections.close();
 """
+        b=replace_once(b,"        if(deliveryBusy()){\n",
+            "        if(deliveryBusy()){\n            corrections.close();\n","discard stale busy route")
         return replace_once(b,old,new,"confirm only on valid next normal voice")
     p=part(p,"    private void micTap(View tapped, boolean fromNative, boolean diagnostic,boolean reference) {\n",
         "    private static boolean canSend(EditorInfo e) {",next_voice,"normal microphone")
@@ -76,15 +87,20 @@ def integrate(panel,speech):
     if p.count(head)!=1:raise ValueError("terminal callback must be unique")
     i=p.index(head);a=p[:i];b=p[i:]
     outcome='            String outcome = deliveryTimedOut?"Не удалось вовремя завершить распознавание":"";\n'
-    b=replace_once(b,outcome,"            ContextualCorrections.Change automaticChange=null;\n"+outcome,"local candidate")
+    b=replace_once(b,outcome,"            ContextualCorrections.Change automaticChange=null;\n"
+        "            boolean exactCorrectionSource=false;\n"+outcome,"local candidate")
     writer="                    outcome = deliveryId==0?insertFinal(text):insertDelivered(text);\n"
     b=replace_once(b,writer,'''                    // Only the already opted-in, exact contextual rule may
                     // refine the not-yet-settled word before the one verified writer.
                     if(deliveryId!=0&&!deliveryTimedOut&&finalDelivery.phase()==Finalization.Phase.FINALIZING&&
-                            !wasSendRequested&&!uncertainFinal&&!lost&&!cancelled&&current(this)){
-                        String raw=DictatedTail.noQuestions(text);
-                        automaticChange=corrections.automaticFinal(editor,connection,anchor,raw,stableOwn);
-                        if(automaticChange!=null)text=automaticChange.after();
+                            !contextualSendAttempt&&!sendRequested&&!uncertainFinal&&!lost&&!cancelled&&!failed&&
+                            take.stop.get()==1&&take.diagnostic==null&&current(this)){
+                        // Dropping a question mark may join two distinct speech contexts.
+                        exactCorrectionSource=text.equals(DictatedTail.noQuestions(text));
+                        if(exactCorrectionSource){
+                            automaticChange=corrections.automaticFinal(editor,connection,anchor,text,stableOwn);
+                            if(automaticChange!=null)text=automaticChange.after();
+                        }
                     }
 '''+writer,"one final contextual candidate, no second writer")
     old="""            // Optional exact-match suggestion only AFTER verified normal Stop. Never
@@ -97,10 +113,10 @@ def integrate(panel,speech):
     new="""            // Retain a learning/Undo candidate only after verified ordinary
             // delivery. Keep the existing personal-corrections menu and status.
             if(outcome.isEmpty()&&!lost&&!failed&&!cancelled&&!sendRequested&&!uncertainFinal&&
-                    deliveryId!=0&&!deliveryTimedOut&&finalDelivery.outcome()==Finalization.Outcome.DELIVERED&&
+                    deliveryId!=0&&!contextualSendAttempt&&!deliveryTimedOut&&finalDelivery.outcome()==Finalization.Outcome.DELIVERED&&
                     take.stop.get()==1&&take.diagnostic==null&&!text.isEmpty()&&current(this)){
                 String exact=DictatedTail.noQuestions(text);
-                corrections.automaticRemembered(editor,connection,anchor,exact,automaticChange);
+                if(exactCorrectionSource)corrections.automaticRemembered(editor,connection,anchor,exact,automaticChange);
                 if(automaticChange!=null)
                     outcome=corrections.hasAutomaticAction()?"Автоисправление применено · отмена в личных исправлениях":"Автоисправление применено";
                 else if(corrections.remembered(editor,connection,anchor,exact))

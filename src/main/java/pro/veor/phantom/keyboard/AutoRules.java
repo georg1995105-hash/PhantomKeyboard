@@ -25,13 +25,33 @@ final class AutoRules {
     private static final Pattern PROTECTED=Pattern.compile(
         "^(?:не(?:.*)?|ни(?:.*)?|без.*|бес.*|нет|нельзя|да|нул.*|од[нии].*|дв[аеу].*|тр[иеё].*|четыр.*|пят.*|шест.*|сем.*|восем.*|восьм.*|девят.*|десят.*|двадц.*|тридц.*|сорок.*|ст[оа]|сот.*|тысяч.*|миллион.*|миллиард.*|минус.*|плюс.*|полтор.*|дво.*|тро.*|четвер[оы].*|обо.*|оба|половин.*|числ.*|номер.*|перв.*|втор.*|трет.*|четверт.*|полож.*|отриц.*)$");
     private static final Pattern PROFANE=Pattern.compile(".*(?:хуй|ху[еяёи]|пизд|ёб|еба[тнл]|бля|мудак|мудил|говн|пидор|педик|дроч|сучк|сука|срат|сран).*");
+    // These are abstention rules for automatic changes. Explicit manual pairs are separate.
+    private static final Pattern SENSITIVE=Pattern.compile(
+        "^(?:нол.*|нуль.*|обе.*|однажды|единиц.*|дюжин.*|полсот.*|полтысяч.*|полтин.*|триллион.*|"+
+        "миллиард.*|пара|пары|пару|раз|раза|разов.*|стоп|отмен.*|запре[тщ].*|отказ.*|откаж.*|"+
+        "против|кроме|исключ.*|выключ.*|отключ.*|логин.*|никнейм.*|парол.*|телефон.*|аккаунт.*|"+
+        "имя|имен[иае].*|отчеств.*|зовут|фамил.*|адрес.*|почт[аыуеой]|верси.*|пин|код)$");
+    // Lowercase speech may also be a name. Reject common ambiguous forms and patronymics.
+    private static final Pattern NAME=Pattern.compile(
+        "^(?:(?:анн|ан|иван|петр|пётр|мария|мари|серге|александр|алексе|андре|дмитри|никола|михаил|"+
+        "максим|егор|павел|павл|саш|маш|наталь|елен|ир|ирин|ольг|светлан|антон|виктор|волод|"+
+        "алён|ален|алин|олес|денис|дарь|роман|любовь|вер|надежд|кост|иль|юри|екатерин|кат|татьян|наст|"+
+        "пет|васили|ван|вов|артём|артем|алис|борис|евгени|валер|григор|макс|дим|жен|софь|софи)"+
+        "(?:а|у|е|я|ы|и|ю|й|ь|ом|ем|ой|ей|ём|ов|ова|ову|овым|овых|ев|ева|еву)?|"+
+        ".*(?:ович|евич|овна|евна|овны|евны|овну|евну|овне|евне|овича|евича))$");
+    // Only a narrow set of ordinary sentence openers can have automatic capitalization.
+    private static final Pattern OPENER=Pattern.compile(
+        "(?:Я|Мы|Как|Это|Вот|Мне|В|На|Для|Сегодня|Завтра|Сейчас|Пожалуйста|Отметь|Добавь|Скажи|Напиши|Запиши|Покажи|Давай)");
     private static final class Word {
         final String text; final int start,end;
         Word(Matcher m){text=m.group();start=m.start();end=m.end();}
     }
     static final class Selection {
-        final String original,key; final int start,end;
-        Selection(String t,int a,int b,String k){original=t;start=a;end=b;key=k;}
+        final String original,key,legacyKey; final int start,end;
+        Selection(String t,int a,int b,String oldKey){
+            original=t;start=a;end=b;legacyKey=oldKey;
+            key=fingerprint("owned-context-v2\0"+a+"\0"+b+"\0"+t);
+        }
         String replacement(String actual){
             if(actual==null||actual.length()>MAX_TEXT)return null;
             String before=original.substring(0,start),after=original.substring(end);
@@ -93,6 +113,11 @@ final class AutoRules {
     static boolean finalNumeric(int expected,int start,int end,boolean composing){
         return expected>=0&&start==expected&&end==expected&&!composing;
     }
+    static boolean voiceCursor(int anchor,int start,int end,int composingStart,int composingEnd){
+        return anchor>=0&&start>=anchor&&start==end&&start-anchor<=MAX_TEXT&&
+            ((composingStart==-1&&composingEnd==-1)||
+             (composingStart>=anchor&&composingStart<=composingEnd&&composingEnd<=start));
+    }
     static boolean learningBounds(int originalExtent,int before,int after){
         return originalExtent>=0&&originalExtent<=MAX_TEXT&&before>=0&&before<=originalExtent&&
                 after>=0&&after<=originalExtent-before;
@@ -100,26 +125,41 @@ final class AutoRules {
     static boolean completionReady(long observed,long now,long deadline,boolean explicitTransition){
         return explicitTransition&&observed>0&&now>=observed&&now-observed>=250&&now<deadline;
     }
-    static boolean safeWord(String v){
+    // Older v2 profiles must remain readable, including their explicit pairs and opt-outs.
+    private static boolean readableWord(String v){
         return v!=null&&RU.matcher(v).matches()&&!PROTECTED.matcher(v).matches()&&!PROFANE.matcher(v).matches();
     }
+    static boolean safeWord(String v){
+        return readableWord(v)&&!SENSITIVE.matcher(v).matches()&&!NAME.matcher(v).matches();
+    }
     private static boolean safeContext(String v){
-        v=v.toLowerCase(Locale.ROOT);
-        return CONTEXT.matcher(v).matches()&&!PROTECTED.matcher(v).matches()&&!PROFANE.matcher(v).matches();
+        return CONTEXT.matcher(v).matches()&&!PROTECTED.matcher(v).matches()&&!PROFANE.matcher(v).matches()&&
+               !SENSITIVE.matcher(v).matches()&&!NAME.matcher(v).matches();
     }
     private static boolean safeText(String v){
         if(v==null||v.isEmpty()||v.length()>MAX_TEXT)return false;
+        boolean terminal=false;
         for(int i=0;i<v.length();i++){
             char c=v.charAt(i);
-            if(Character.isISOControl(c)||Character.getType(c)==Character.FORMAT||
-                    Character.isDigit(c)||"@/\\_#:=+[]{}<>".indexOf(c)>=0||
-                    (Character.isLetter(c)&&!(c>='а'&&c<='я'||c>='А'&&c<='Я'||c=='ё'||c=='Ё')))return false;
+            if(c==' ')continue;
+            if(terminal)return false;
+            if(c=='.'||c=='!'||c=='…'){terminal=true;continue;}
+            if(c!=','&&!(c>='а'&&c<='я'||c>='А'&&c<='Я'||c=='ё'||c=='Ё'))return false;
         }
-        return true;
+        // Check the whole utterance, not only the two closest tokens.
+        Matcher m=WORD.matcher(v);boolean first=true;
+        while(m.find()){
+            String word=m.group();
+            if(first&&OPENER.matcher(word).matches())word=word.toLowerCase(Locale.ROOT);
+            if(!safeContext(word))return false;
+            first=false;
+        }
+        return !first;
     }
     static boolean eligibleOwnedText(String text){
         if(!safeText(text))return false;
-        for(Word w:words(text))if(select(text,w.start,w.end)!=null)return true;
+        List<Word> a=words(text);
+        for(int i=1;i+1<a.size();i++)if(selectedWord(text,a,i)!=null)return true;
         return false;
     }
     private static boolean spaces(String s,int a,int b){
@@ -131,10 +171,12 @@ final class AutoRules {
         List<Word> out=new ArrayList<>();Matcher m=WORD.matcher(v);
         while(m.find())out.add(new Word(m));return out;
     }
-    private static String key(String left,String wrong,String right){
+    private static String legacyKey(String left,String wrong,String right){
+        return fingerprint(left.toLowerCase(Locale.ROOT)+"\0"+wrong+"\0"+right.toLowerCase(Locale.ROOT));
+    }
+    private static String fingerprint(String value){
         try {
-            byte[] d=MessageDigest.getInstance("SHA-256").digest(
-                    (left.toLowerCase(Locale.ROOT)+"\0"+wrong+"\0"+right.toLowerCase(Locale.ROOT)).getBytes(StandardCharsets.UTF_8));
+            byte[] d=MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
             StringBuilder k=new StringBuilder(64);
             for(byte b:d){int x=b&255;k.append("0123456789abcdef".charAt(x>>>4)).append("0123456789abcdef".charAt(x&15));}
             return k.toString();
@@ -146,25 +188,37 @@ final class AutoRules {
         if(!safeText(text)||start<0||end>text.length()||start>=end)return null;
         List<Word> a=words(text);
         for(int i=1;i+1<a.size();i++){
-            Word l=a.get(i-1),w=a.get(i),r=a.get(i+1);
-            if(w.start!=start||w.end!=end)continue;
-            if(!safeWord(w.text)||!safeContext(l.text)||!safeContext(r.text)||
-                    !spaces(text,l.end,w.start)||!spaces(text,w.end,r.start))return null;
-            return new Selection(text,start,end,key(l.text,w.text,r.text));
+            Word w=a.get(i);
+            if(w.start==start&&w.end==end)return selectedWord(text,a,i);
         }
         return null;
+    }
+    private static Selection selectedWord(String text,List<Word> a,int i){
+        Word l=a.get(i-1),w=a.get(i),r=a.get(i+1);
+        if(!safeWord(w.text)||!spaces(text,l.end,w.start)||!spaces(text,w.end,r.start))return null;
+        // Do not turn repeated occurrences into independent automatic targets.
+        for(int j=1;j+1<a.size();j++)if(i!=j&&w.text.equals(a.get(j).text)&&
+                l.text.equalsIgnoreCase(a.get(j-1).text)&&r.text.equalsIgnoreCase(a.get(j+1).text))return null;
+        return new Selection(text,w.start,w.end,legacyKey(l.text,w.text,r.text));
     }
     AutoRules learn(Selection selected,String target){
         if(selected==null||!safeWord(target)||target.equals(selected.original.substring(selected.start,selected.end)))return this;
         Selection check=select(selected.original,selected.start,selected.end);
-        if(check==null||!check.key.equals(selected.key))return this;
+        if(check==null||!check.key.equals(selected.key)||!check.legacyKey.equals(selected.legacyKey))return this;
+        // A broad old positive match never authorizes a new substitution. Relearn
+        // in exact context and carry forward previous conflicts and Undo blocks.
+        Rule prior=rules.get(selected.legacyKey);
+        if(prior!=null&&prior.confirmations==0)return this;
+        if(prior!=null&&!prior.target.equals(target))return reject(selected.legacyKey);
         Rule old=rules.get(selected.key);
         if(old!=null&&old.confirmations==0)return this;
-        if(old==null&&rules.size()>=LIMIT)return this;
+        if(old==null&&prior==null&&rules.size()>=LIMIT)return this;
         Rule next=old==null?new Rule(target,1):!old.target.equals(target)?new Rule("",0):
                 new Rule(target,Math.min(MIN_CONFIRM,old.confirmations+1));
         if(next.equals(old))return this;
-        Map<String,Rule> m=new LinkedHashMap<>(rules);m.put(selected.key,next);return new AutoRules(m);
+        Map<String,Rule> m=new LinkedHashMap<>(rules);
+        if(prior!=null)m.remove(selected.legacyKey);
+        m.put(selected.key,next);return new AutoRules(m);
     }
     AutoRules reject(String key){
         if(!rules.containsKey(key)||rules.get(key).confirmations==0)return this;
@@ -175,8 +229,11 @@ final class AutoRules {
         Change found=null;
         List<Word> a=words(text);
         for(int i=1;i+1<a.size();i++){
-            Word w=a.get(i);Selection s=select(text,w.start,w.end);if(s==null)continue;
-            Rule r=rules.get(s.key);if(r==null||r.confirmations<MIN_CONFIRM)continue;
+            Selection s=selectedWord(text,a,i);if(s==null)continue;
+            Rule prior=rules.get(s.legacyKey);
+            Rule r=rules.get(s.key);
+            if(r==null||r.confirmations<MIN_CONFIRM||!safeWord(r.target)||
+                    (prior!=null&&(prior.confirmations==0||!prior.target.equals(r.target))))continue;
             if(found!=null)return null; // No multiple/ambiguous automatic replacement.
             found=new Change(s,r.target);
         }
@@ -194,7 +251,7 @@ final class AutoRules {
         for(int i=0;i<n;i++){
             String k=in.readUTF(),v=in.readUTF();int c=in.readUnsignedByte();
             if(!KEY.matcher(k).matches()||m.containsKey(k)||c>MIN_CONFIRM||
-                    (c==0?!v.isEmpty():!safeWord(v)))throw new IOException("Invalid auto rule");
+                    (c==0?!v.isEmpty():!readableWord(v)))throw new IOException("Invalid auto rule");
             m.put(k,new Rule(v,c));
         }
         return new AutoRules(m);
