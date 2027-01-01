@@ -1,8 +1,8 @@
-name: Public protected short speech comparison
+name: One-pass acoustic context on pinned public speech
 on:
   push:
-    branches: [research/voice-guarded-acoustic-20270101]
-    paths: [research/voice-dual-head/GUARDED-ONCE]
+    branches: [research/voice-signal-context-20270101]
+    paths: [research/voice-dual-head/SIGNAL-ONCE]
 permissions:
   contents: read
 jobs:
@@ -15,17 +15,17 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - name: Export only RAW heads, verify mobile tensor contract and same PCM route
+      - name: Compare fixed acoustic context on the same local model
         shell: bash
         run: |
           set -euo pipefail
           umask 077
           test "$GITHUB_REPOSITORY" = georg1995105-hash/PhantomKeyboard
-          test "$GITHUB_REF" = refs/heads/research/voice-guarded-acoustic-20270101
+          test "$GITHUB_REF" = refs/heads/research/voice-signal-context-20270101
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$GITHUB_RUN_ATTEMPT" = 1
           ROOT="$PWD"
-          test "$(cat research/voice-dual-head/GUARDED-ONCE)" = "$(git rev-parse HEAD^)"
+          test "$(cat research/voice-dual-head/SIGNAL-ONCE)" = "$(git rev-parse HEAD^)"
           WORK="$(mktemp -d "$RUNNER_TEMP/voice-heads.XXXXXXXX")"
           trap 'rm -rf -- "$WORK"' EXIT
           mkdir "$WORK/wheels"
@@ -59,4 +59,4 @@ jobs:
           mkdir "$WORK/confidence"
           javac --release 11 -encoding UTF-8 -d "$WORK/confidence" "$ROOT/src/main/java/pro/veor/phantom/keyboard/SingleFinalConfidence.java" "$ROOT/research/voice-dual-head/MobileConfidenceProbe.java"
           export STUDY_CONFIDENCE_CP="$WORK/confidence"
-          "$PY" -u "$ROOT/research/voice-dual-head/guarded.py"
+          "$PY" -u "$ROOT/research/voice-dual-head/signal_context.py"
