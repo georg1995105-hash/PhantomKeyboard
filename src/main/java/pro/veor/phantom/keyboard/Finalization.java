@@ -7,10 +7,10 @@ package pro.veor.phantom.keyboard;
  * acknowledged; a timeout must request cancellation, not start a second owner.
  * Neither audio nor transcript is retained by this controller.
  */
-final class Finalization {
-    enum Phase { IDLE, PREPARING, RECORDING, FINALIZING, DELIVERING, DRAINING }
-    enum Stage { NONE, DRAIN_AUDIO, DECODE_FINAL, POST_UI }
-    enum Outcome { NONE, PREPARATION_CANCELLED, CANCELLED, DELIVERED, EMPTY, STALE_EDITOR,
+public final class Finalization {
+    public enum Phase { IDLE, PREPARING, RECORDING, FINALIZING, DELIVERING, DRAINING }
+    public enum Stage { NONE, DRAIN_AUDIO, DECODE_FINAL, POST_UI }
+    public enum Outcome { NONE, PREPARATION_CANCELLED, CANCELLED, DELIVERED, EMPTY, STALE_EDITOR,
         WRITE_UNCONFIRMED, BACKEND_FAILED, TIMED_OUT }
     interface Editor {
         /** Same editor, connection, exact owned range and cursor as the recording. */

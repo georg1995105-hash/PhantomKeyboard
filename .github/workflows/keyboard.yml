@@ -31,3 +31,4 @@ jobs:
           java -ea -cp "$out" pro.veor.phantom.keyboard.SingleDraftChecks
           java -ea -cp "$out" pro.veor.phantom.keyboard.CaptureLifecycleChecks
           java -ea -cp "$out" pro.veor.phantom.keyboard.FinalizationChecks
+          java -ea -cp "$out:$sdk" pro.veor.phantom.keyboard.FinalDeliveryAdapterChecks
