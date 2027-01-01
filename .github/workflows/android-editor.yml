@@ -1,0 +1,76 @@
+name: Android editor acceptance
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'src/main/java/**'
+      - 'android-proof/**'
+      - '.github/workflows/android-editor.yml'
+permissions:
+  contents: read
+jobs:
+  editor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build transient Android instrumentation package
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME"
+          jar="$sdk/platforms/android-35/android.jar"
+          test -r "$jar"
+          bt="$(find "$sdk/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          for tool in aapt2 d8 zipalign apksigner; do test -x "$bt/$tool"; done
+          out="$RUNNER_TEMP/editor-proof"
+          mkdir -p "$out/classes" "$out/dex"
+          find src/main/java android-proof/src -name '*.java' -print | sort > "$out/sources"
+          javac -encoding UTF-8 --release 11 -cp "$jar" -d "$out/classes" @"$out/sources"
+          find "$out/classes" -name '*.class' -print0 | xargs -0 "$bt/d8" --min-api 31 --lib "$jar" --output "$out/dex"
+          "$bt/aapt2" link -I "$jar" --manifest android-proof/AndroidManifest.xml --min-sdk-version 31 --target-sdk-version 35 -o "$out/unsigned.apk"
+          (cd "$out/dex" && zip -q "$out/unsigned.apk" classes.dex)
+          "$bt/zipalign" -f -p 4 "$out/unsigned.apk" "$out/aligned.apk"
+          keytool -genkeypair -alias proof -dname "CN=Public editor proof" -keyalg RSA -keysize 2048 -validity 2 -keystore "$out/proof.jks" -storepass android -keypass android
+          "$bt/apksigner" sign --ks "$out/proof.jks" --ks-pass pass:android --key-pass pass:android --out "$out/proof.apk" "$out/aligned.apk"
+          "$bt/apksigner" verify "$out/proof.apk"
+      - name: Actual Android EditText and InputConnection lifecycle
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME"
+          out="$RUNNER_TEMP/editor-proof"
+          test -c /dev/kvm
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          avail="$(df -Pk "$RUNNER_TEMP" | awk 'END{print $4}')"
+          test "$avail" -ge 7000000 || { echo "Less than 7 GB free before emulator"; exit 1; }
+          image='system-images;android-35;google_apis;x86_64'
+          sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
+          avdmanager="$sdk/cmdline-tools/latest/bin/avdmanager"
+          test -x "$sdkmanager" && test -x "$avdmanager"
+          if ! test -r "$sdk/system-images/android-35/google_apis/x86_64/system.img"; then timeout 240 "$sdkmanager" --install "$image"; fi
+          export ANDROID_AVD_HOME="$out/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | "$avdmanager" create avd --force --name editor-proof --package "$image"
+          "$sdk/emulator/emulator" -avd editor-proof -no-window -no-snapshot -wipe-data -no-boot-anim -no-audio -gpu swiftshader_indirect -memory 2048 > "$out/emulator.log" 2>&1 &
+          emu=$!
+          cleanup() {
+            if kill -0 "$emu" 2>/dev/null; then timeout 10 adb emu kill >/dev/null 2>&1 || kill "$emu" 2>/dev/null || true; fi
+          }
+          trap cleanup EXIT
+          if ! timeout 120 adb wait-for-device; then tail -n 40 "$out/emulator.log"; exit 1; fi
+          for n in $(seq 1 60); do
+            kill -0 "$emu" || { tail -n 40 "$out/emulator.log"; exit 1; }
+            if [ "$(timeout 5 adb shell getprop sys.boot_completed | tr -d '\r')" = "1" ]; then break; fi
+            sleep 2
+          done
+          test "$(timeout 5 adb shell getprop sys.boot_completed | tr -d '\r')" = "1"
+          test "$(timeout 5 adb shell getprop ro.build.version.sdk | tr -d '\r')" = "35"
+          timeout 8 adb shell input keyevent 82
+          timeout 45 adb install -r "$out/proof.apk"
+          timeout 60 adb shell am instrument -w -r pro.veor.phantom.keyboard.proof/pro.veor.phantom.keyboard.EditorProof | tee "$out/result.txt"
+          grep -F 'EDITOR_PROOF_PASS real_Android_field=1 actual_inserts=2 stable_anchors=1 exact_cursor=1 quick_preparation_cancel=1 actual_handler_timeout=1 resume_overdue=1 max_synthetic_owners=1 idle_restore=1 microphone_recording=not_tested ASR=synthetic' "$out/result.txt"
+          grep -F 'INSTRUMENTATION_CODE: -1' "$out/result.txt"

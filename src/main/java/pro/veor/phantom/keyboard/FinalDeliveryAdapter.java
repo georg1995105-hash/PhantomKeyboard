@@ -127,6 +127,14 @@ public final class FinalDeliveryAdapter {
         return false;
     }
 
+    /** Recheck the same absolute deadline when the UI resumes or becomes visible. */
+    public boolean checkDeadline(long id) {
+        clock.checkOwner();
+        if(!matches(id)||gate.phase()!=Finalization.Phase.FINALIZING)return false;
+        if(!gate.expire(id,clock.now()))return false;
+        reconcile(id);return true;
+    }
+
     private void onDeadline(long id) {
         clock.checkOwner();
         if(!matches(id)||gate.phase()!=Finalization.Phase.FINALIZING)return;

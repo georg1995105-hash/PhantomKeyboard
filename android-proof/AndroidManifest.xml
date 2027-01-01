@@ -1,0 +1,7 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="pro.veor.phantom.keyboard.proof">
+    <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="35"/>
+    <application android:label="Keyboard editor proof" android:theme="@android:style/Theme.Material.Light.NoActionBar" android:allowBackup="false">
+        <activity android:name="pro.veor.phantom.keyboard.ProofActivity" android:exported="false"/>
+    </application>
+    <instrumentation android:name="pro.veor.phantom.keyboard.EditorProof" android:targetPackage="pro.veor.phantom.keyboard.proof" android:label="Public keyboard editor acceptance"/>
+</manifest>
