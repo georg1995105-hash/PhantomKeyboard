@@ -26,3 +26,8 @@ jobs:
           javac -encoding UTF-8 --release 11 -classpath "$sdk" -d "$out" @"$RUNNER_TEMP/keyboard-sources"
           java -ea -cp "$out" pro.veor.phantom.keyboard.AutoRulesChecks
           java -ea -cp "$out" pro.veor.phantom.keyboard.SingleFinalConfidenceChecks
+          java -ea -cp "$out" pro.veor.phantom.keyboard.NativeRouteChecks
+          java -ea -cp "$out" pro.veor.phantom.keyboard.TailChecks
+          java -ea -cp "$out" pro.veor.phantom.keyboard.SingleDraftChecks
+          java -ea -cp "$out" pro.veor.phantom.keyboard.CaptureLifecycleChecks
+          java -ea -cp "$out" pro.veor.phantom.keyboard.FinalizationChecks
