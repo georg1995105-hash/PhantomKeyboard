@@ -25,12 +25,27 @@ final class CorrectionStore {
         return !file.getBaseFile().exists()&&!new File(file.getBaseFile()+".bak").exists()&&
                 !new File(file.getBaseFile()+".new").exists();
     }
-    CorrectionMemory load(){
+    // Only inability to acquire the guard is retryable. A missing, corrupt or
+    // superseded profile must never be treated as a temporary lock conflict.
+    static final class Access {
+        final CorrectionMemory memory;
+        final boolean busy;
+        private Access(CorrectionMemory memory,boolean busy){this.memory=memory;this.busy=busy;}
+        private static FileLock acquire(FileChannel channel)throws IOException{
+            try{return channel.tryLock();}
+            catch(OverlappingFileLockException overlap){return null;}
+        }
+        static Access guarded(File guard,java.util.function.Supplier<CorrectionMemory> action){
+            try(RandomAccessFile g=new RandomAccessFile(guard,"rw");FileLock lock=acquire(g.getChannel())){
+                return lock==null?new Access(null,true):new Access(action.get(),false);
+            }catch(IOException|RuntimeException ex){return new Access(null,false);}
+        }
+    }
+    CorrectionMemory load(){return read().memory;}
+    Access read(){
         synchronized(LOCK){
-            if(missing()&&!guard.exists())return CorrectionMemory.empty();
-            try(RandomAccessFile g=new RandomAccessFile(guard,"rw");FileLock lock=g.getChannel().tryLock()){
-                return lock==null?null:readLocked();
-            }catch(IOException|RuntimeException ex){return null;}
+            if(missing()&&!guard.exists())return new Access(CorrectionMemory.empty(),false);
+            return Access.guarded(guard,this::readLocked);
         }
     }
     private CorrectionMemory readLocked(){
@@ -45,12 +60,13 @@ final class CorrectionStore {
         catch(IOException|RuntimeException ex){return null;}
     }
     boolean save(CorrectionMemory expected,CorrectionMemory memory){
-        if(expected==null||memory==null)return false;
+        return memory!=null&&saveChecked(expected,memory).memory==memory;
+    }
+    Access saveChecked(CorrectionMemory expected,CorrectionMemory memory){
+        if(expected==null||memory==null)return new Access(null,false);
         synchronized(LOCK){
-            try(RandomAccessFile g=new RandomAccessFile(guard,"rw");FileLock lock=g.getChannel().tryLock()){
-                if(lock==null||!CorrectionMemory.same(expected,readLocked()))return false;
-                return writeLocked(memory);
-            }catch(IOException|RuntimeException ex){return false;}
+            return Access.guarded(guard,()->CorrectionMemory.same(expected,readLocked())&&
+                    writeLocked(memory)?memory:null);
         }
     }
     private boolean writeLocked(CorrectionMemory memory){

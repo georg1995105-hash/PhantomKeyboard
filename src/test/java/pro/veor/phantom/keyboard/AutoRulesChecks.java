@@ -18,6 +18,36 @@ public final class AutoRulesChecks {
         d.writeInt(1);d.writeUTF(key);d.writeUTF(target);d.writeByte(count);d.flush();
         return CorrectionMemory.read(b.toByteArray());
     }
+    private static void storageContention(CorrectionMemory profile,AutoRules.Change change)throws Exception{
+        File guard=File.createTempFile("voice-guard-", ".lock");
+        int[] writes={0};
+        CorrectionMemory rejected=profile.rejectAuto(change.key);
+        try{
+            try(RandomAccessFile owner=new RandomAccessFile(guard,"rw");
+                    java.nio.channels.FileLock held=owner.getChannel().lock()){
+                yes(held.isValid(),"test holds the profile guard");
+                CorrectionStore.Access read=CorrectionStore.Access.guarded(guard,()->profile);
+                CorrectionStore.Access write=CorrectionStore.Access.guarded(guard,()->{writes[0]++;return rejected;});
+                yes(read.busy&&read.memory==null&&write.busy&&write.memory==null&&writes[0]==0,
+                        "busy read and rejection never run a guarded action");
+            }
+            yes(writes[0]==0&&profile.auto.apply(change.original)!=null,"unlock never retries implicitly");
+            yes(AutoRules.pendingUndo(true,true,true,7,7,99,100),"same confirmed action can be retried");
+            yes(!AutoRules.pendingUndo(false,true,true,7,7,99,100)&&
+                    !AutoRules.pendingUndo(true,false,true,7,7,99,100)&&
+                    !AutoRules.pendingUndo(true,true,false,7,7,99,100)&&
+                    !AutoRules.pendingUndo(true,true,true,7,8,99,100)&&
+                    !AutoRules.pendingUndo(true,true,true,7,7,100,100),
+                    "changed action, owner, confirmation, profile or expired deadline invalidate retry");
+            CorrectionStore.Access stale=CorrectionStore.Access.guarded(guard,()->null);
+            yes(!stale.busy&&stale.memory==null,"invalid or changed profile is not lock contention");
+            CorrectionStore.Access retry=CorrectionStore.Access.guarded(guard,()->{writes[0]++;return rejected;});
+            yes(!retry.busy&&retry.memory==rejected&&writes[0]==1&&
+                    CorrectionMemory.read(encode(retry.memory)).auto.apply(change.original)==null,
+                    "one explicit retry persists the precise rejection");
+        }finally{yes(guard.delete(),"remove synthetic guard");}
+        System.out.println("UNDO_GUARD_CONTENTION_CHECKS_PASS");
+    }
     public static void main(String[] args)throws Exception{
         yes(!AutoRules.completionReady(1000,3000,4000,false),"pause never teaches");
         yes(!AutoRules.completionReady(1000,1100,4000,true),"unsettled text never teaches");
@@ -97,6 +127,33 @@ public final class AutoRulesChecks {
         yes(m.auto.apply(raw+" 123")==null,"numeric/technical sentence denied");
         for(String bad:new String[]{"нет","неверно","пять","двадцать","минус","плюс","полтора","двоих","троих","Анна","Codex","42","пиздец","блять","ебать"})
             yes(!AutoRules.safeWord(bad),"protected token "+bad);
+        storageContention(m,c);
+        for(String number:new String[]{"девяносто","девяноста","девяностому","четвёртый","четвертый","четвёртого",
+                "четвертого","четвёртую","четвёрка","четвёрками","четверых","седьмой","седьмых","седьмого",
+                "полтора","полторы","полтораста","полутора","полутораста","полуторный","полдюжины","тыщи",
+                "квадриллион","миллиарда","трлн","вдвоём","втрое","вчетвером","впятеро","вшестером","процентов","целых"}){
+            String from="отметь "+number+" на схеме",far=raw+" завтра "+number;
+            int end=start+number.length();
+            yes(!AutoRules.safeWord(number)&&s.replacement(from)==null&&m.learnAuto(s,number)==m,
+                    "protected destination "+number);
+            yes(AutoRules.select(from,start,end)==null&&!AutoRules.eligibleOwnedText(number+" потом "+raw)&&
+                    AutoRules.select(far,start,start+6)==null&&!AutoRules.eligibleOwnedText(far),
+                    "protected source and distant context "+number);
+            // Simulate exact keys already saved before these exclusions existed.
+            String sourceKey=new AutoRules.Selection(from,start,end,s.legacyKey).key;
+            String farKey=new AutoRules.Selection(far,start,start+6,s.legacyKey).key;
+            yes(broadV2(sourceKey,"гранит",3).auto.apply(from)==null&&broadV2(farKey,"гранит",3).auto.apply(far)==null,
+                    "previous exact matches cannot bypass numeral guard "+number);
+        }
+        for(String prior:new String[]{"девяносто","четвёртого","седьмой","полутораста"}){
+            CorrectionMemory saved=broadV2(s.key,prior,3);
+            yes(saved!=null&&saved.auto.apply(raw)==null&&"гранит".equals(saved.suggestion("гранат"))&&
+                    CorrectionMemory.same(saved,CorrectionMemory.read(encode(saved))),
+                    "old protected destination stays readable without applying "+prior);
+        }
+        yes(AutoRules.safeWord("четверг")&&AutoRules.eligibleOwnedText(raw+" в четверг"),
+                "ordinary adjacent spelling remains eligible");
+        System.out.println("INFLECTED_NUMBER_GUARDS_PASS");
         yes(m.auto.learn(s,"нет")==m.auto,"protected replacement denied");
         CorrectionMemory conflict=m.learnAuto(s,"графит");
         yes(conflict.auto.apply(raw)==null&&conflict.learnAuto(s,"гранит").auto.apply(raw)==null,"conflict remains blocked");

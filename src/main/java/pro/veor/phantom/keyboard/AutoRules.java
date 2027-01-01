@@ -28,6 +28,9 @@ final class AutoRules {
     // These are abstention rules for automatic changes. Explicit manual pairs are separate.
     private static final Pattern SENSITIVE=Pattern.compile(
         "^(?:нол.*|нуль.*|обе.*|однажды|единиц.*|дюжин.*|полсот.*|полтысяч.*|полтин.*|триллион.*|"+
+        "девяност.*|четв[её]р(?:т|к|ок|оч|и[цн]|н).*|седьм.*|полутор.*|полдюжин.*|тыщ.*|тыс|млн|млрд|трлн|"+
+        ".*иллион.*|.*иллиард.*|единожды|вдво[её].*|втро[её].*|в(?:четвер|пятер|шестер|семер|восьмер|девятер|десятер)ом?|"+
+        "процент.*|дробь|дробн.*|цел(?:ая|ых|ой|ую)|"+
         "миллиард.*|пара|пары|пару|раз|раза|разов.*|стоп|отмен.*|запре[тщ].*|отказ.*|откаж.*|"+
         "против|кроме|исключ.*|выключ.*|отключ.*|логин.*|никнейм.*|парол.*|телефон.*|аккаунт.*|"+
         "имя|имен[иае].*|отчеств.*|зовут|фамил.*|адрес.*|почт[аыуеой]|верси.*|пин|код)$");
@@ -117,6 +120,10 @@ final class AutoRules {
         return anchor>=0&&start>=anchor&&start==end&&start-anchor<=MAX_TEXT&&
             ((composingStart==-1&&composingEnd==-1)||
              (composingStart>=anchor&&composingStart<=composingEnd&&composingEnd<=start));
+    }
+    static boolean pendingUndo(boolean sameAction,boolean sameOwner,boolean confirmed,
+                               long offeredRevision,long revision,long now,long deadline){
+        return sameAction&&sameOwner&&confirmed&&revision==offeredRevision&&now>=0&&now<deadline;
     }
     static boolean learningBounds(int originalExtent,int before,int after){
         return originalExtent>=0&&originalExtent<=MAX_TEXT&&before>=0&&before<=originalExtent&&
