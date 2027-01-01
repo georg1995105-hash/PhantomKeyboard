@@ -1,8 +1,8 @@
 name: Preserve time alignment across digital gaps in public speech
 on:
   push:
-    branches: [research/voice-stride-interior-20270101]
-    paths: [research/voice-dual-head/PHASE-ONCE]
+    branches: [research/voice-stride-edges-20270101]
+    paths: [research/voice-dual-head/PHASE-EDGES-ONCE]
 permissions:
   contents: read
 jobs:
@@ -21,11 +21,11 @@ jobs:
           set -euo pipefail
           umask 077
           test "$GITHUB_REPOSITORY" = georg1995105-hash/PhantomKeyboard
-          test "$GITHUB_REF" = refs/heads/research/voice-stride-interior-20270101
+          test "$GITHUB_REF" = refs/heads/research/voice-stride-edges-20270101
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$GITHUB_RUN_ATTEMPT" = 1
           ROOT="$PWD"
-          test "$(cat research/voice-dual-head/PHASE-ONCE)" = "$(git rev-parse HEAD^)"
+          test "$(cat research/voice-dual-head/PHASE-EDGES-ONCE)" = "$(git rev-parse HEAD^)"
           WORK="$(mktemp -d "$RUNNER_TEMP/voice-heads.XXXXXXXX")"
           trap 'rm -rf -- "$WORK"' EXIT
           mkdir "$WORK/wheels"
