@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """One short previously authorized public CC BY 4.0 Russian DEV recording.
 No user audio, no audio upload, no new model benchmark."""
-import csv,hashlib,io,json,pathlib,re,subprocess,sys,urllib.request,zipfile
+import csv,hashlib,io,json,pathlib,re,subprocess,sys,urllib.request,zipfile,os
 P=pathlib.Path;out=P(sys.argv[1])
 BASE='https://huggingface.co/datasets/speechbrain/common_language'
 REV='16ea653dd7d6a92f8fd80839466b1c6be1df300a'
@@ -49,7 +49,8 @@ with zipfile.ZipFile(DataSlice(BASE+'/resolve/'+REV+'/data/CommonLanguage.zip'))
   assert sha(norm(reference).encode())==REF
   raw=out/'speech-source.raw';raw.write_bytes(z.read(info))
   subprocess.run(['ffmpeg','-nostdin','-v','error','-y','-i',str(raw),'-ar','16000','-ac','1','-c:a','pcm_s16le',str(out/'speech.wav')],check=True,timeout=25)
-  raw.unlink();(out/'reference.txt').write_text(norm(reference));found=True;break
+  if os.environ.get('COMPARE_MODE')!='1':raw.unlink()
+  (out/'reference.txt').write_text(norm(reference));found=True;break
 assert found
 import wave
 with wave.open(str(out/'speech.wav')) as w:
