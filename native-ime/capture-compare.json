@@ -1,5 +1,5 @@
 {
   "fixture": "eb6ac2426bceac6a89e52ab6bfe8e9b72dc8680d369cbe225b3d114e07ee46b8",
   "product_source": "739ebbd69494dea8dd555cb62cdd18dc5b5fa5b7",
-  "purpose": "exact whole PCM versus stock VAD and bounded original leading context"
+  "purpose": "known public guest capture alignment and decode categories, no raw artifact"
 }

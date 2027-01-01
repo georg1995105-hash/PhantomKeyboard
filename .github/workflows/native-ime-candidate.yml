@@ -35,7 +35,7 @@ jobs:
           assert set(j)=={'source','tag','sha256','bytes'} and re.fullmatch('[a-f0-9]{40}',j['source']) and re.fullmatch('[a-f0-9]{64}',j['sha256']) and j['tag']=='native-candidate-'+j['source'][:12] and type(j['bytes'])==int
           subprocess.run(['git','fetch','--depth=1','origin',j['source']],check=True,timeout=60)
           names=subprocess.check_output(['git','diff','--name-only',j['source'],'HEAD'],text=True).splitlines()
-          assert all(p.startswith('native-ime/smoke/') or p in ['native-ime/smoke.py','native-ime/voice-fixture.py','native-ime/inject_audio.py','native-ime/compare_voice.py','native-ime/compare.json','native-ime/reuse.json','.github/workflows/native-ime-candidate.yml','native-ime/README.md'] for p in names),names
+          assert all(p.startswith('native-ime/smoke/') or p in ['native-ime/smoke.py','native-ime/voice-fixture.py','native-ime/inject_audio.py','native-ime/compare_voice.py','native-ime/compare.json','native-ime/compare_capture.py','native-ime/capture-compare.json','native-ime/reuse.json','.github/workflows/native-ime-candidate.yml','native-ime/README.md'] for p in names),names
           PY
           tag="$(jq -er .tag native-ime/reuse.json)"
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,tagName,targetCommitish,assets > "$RUNNER_TEMP/release.json"
@@ -174,6 +174,15 @@ jobs:
           export XDG_RUNTIME_DIR="$d/emulator-runtime"; mkdir -m700 -p "$XDG_RUNTIME_DIR"
           timeout 160 python3 -u native-ime/voice-fixture.py "$d"
           export VOICE_FIXTURE="$d/speech.wav" VOICE_EXPECTED="$d/reference.txt"
+          if test -f native-ime/capture-compare.json; then
+            py="$(command -v python3.12 || true)"
+            if ! test -x "$py"; then py="$(find /opt/hostedtoolcache/Python -path '*/3.12.*/x64/bin/python3.12' -type f | sort -V | tail -1)"; fi
+            test -x "$py"
+            "$py" -m venv "$d/capture-venv"
+            "$d/capture-venv/bin/python" -m pip install -q --no-cache-dir --only-binary=:all: scipy==1.15.3 numpy==2.2.6 sherpa-onnx==2.0.3 sherpa-onnx-core==2.0.3 onnxruntime==1.23.2 soundfile==0.13.1
+            export CAPTURE_COMPARE_PY="$d/capture-venv/bin/python"
+            export CAPTURE_COMPARE_DIR="$d" CAPTURE_COMPARE_APK="$RUNNER_TEMP/native-unsigned.apk"
+          fi
           sudo chmod 666 /dev/kvm
           export ANDROID_USER_HOME="$d/android-user"
           export ANDROID_AVD_HOME="$d/avd"
@@ -229,7 +238,7 @@ jobs:
           product="$GITHUB_SHA"; if test -f native-ime/reuse.json; then product="$(jq -er .source native-ime/reuse.json)"; fi
           { echo "product_source=$product"; echo "smoke_source=$GITHUB_SHA"; echo "upstream=0c60dffb03a4e2e7a37cb82210f5299f93c03979"; sha256sum "$RUNNER_TEMP/native-unsigned.apk"; cat "$d/result.txt"; } > "$RUNNER_TEMP/native-candidate-receipt.txt"
       - name: Attach verified smoke receipt to the exact existing draft
-        if: hashFiles('native-ime/compare.json') == ''
+        if: hashFiles('native-ime/compare.json') == '' && hashFiles('native-ime/capture-compare.json') == ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

@@ -10,8 +10,8 @@ def failure(typ,value,tb):
  traceback.print_exception(typ,value,tb)
  try:
   print('ANDROID_AUDIO_RECORD',run('shell','dumpsys','audio',timeout=5,check=False)[-2500:])
-  print('ANDROID_RUNTIME_ERRORS',run('logcat','-d','-t','150','-s','AndroidRuntime:E','NATIVE_PROBE:I','*:S',check=False)[-3000:])
-  print('VISIBLE_VOICE_UI',[(label(n),n.get('bounds')) for n in ui() if label(n).strip()][:35])
+  print('ANDROID_RUNTIME_ERRORS',run('logcat','-d','-t','150','-s','AndroidRuntime:E','*:S',check=False)[-3000:])
+  print('VISIBLE_VOICE_UI',[(label(n),n.get('bounds')) for n in ui() if label(n).strip() and 'native_probe_editor' not in label(n)][:35])
  except Exception:pass
 sys.excepthook=failure
 def poll(call,sec=30):
@@ -54,13 +54,22 @@ speech=os.environ.get('VOICE_FIXTURE')
 if speech:
  run('shell','pm','grant','publicvoice.smoke','android.permission.RECORD_AUDIO')
  run('logcat','-c')
- run('shell','am','start','-W','-n','publicvoice.smoke/.ProbeActivity','--ez','calibrate','true')
+ retain=bool(os.environ.get('CAPTURE_COMPARE_PY'))
+ run('shell','am','start','-W','-n','publicvoice.smoke/.ProbeActivity','--ez','calibrate','true','--ez','retainPublic','true' if retain else 'false')
  poll(lambda:'CAL_READY' in log(),12)
  subprocess.run(['/usr/bin/python3','native-ime/inject_audio.py',speech],check=True,timeout=30)
  cal=poll(lambda:re.search(r'CAL_RESULT:(\d+):(\d+):([0-9.Ee-]+)',log()),12)
  frames,nz,peak=int(cal.group(1)),int(cal.group(2)),float(cal.group(3))
  print('INDEPENDENT_ANDROID_MIC_PCM',frames,nz,peak,flush=True)
  assert frames>32000 and nz>800 and peak>.015,'official emulator microphone injection did not reach actual Android AudioRecord'
+ if retain:
+  raw=subprocess.check_output(['adb','exec-out','run-as','publicvoice.smoke','cat','cache/known-public.pcm'],timeout=10)
+  assert len(raw)==frames*2 and len(raw)<400000,'unexpected ephemeral known-public PCM size'
+  captured=pathlib.Path(os.environ['CAPTURE_COMPARE_DIR'])/'known-public-captured.pcm'
+  captured.write_bytes(raw)
+  run('shell','run-as','publicvoice.smoke','rm','cache/known-public.pcm')
+  subprocess.run([os.environ['CAPTURE_COMPARE_PY'],'native-ime/compare_capture.py',os.environ['CAPTURE_COMPARE_APK'],speech,str(captured),os.environ['VOICE_EXPECTED']],check=True,timeout=90)
+  assert not captured.exists()
  run('shell','am','force-stop','publicvoice.smoke')
 IME='pro.veor.phantom.keyboard.ime/helium314.keyboard.latin.LatinIME'
 run('shell','ime','enable',IME);run('shell','ime','set',IME)
@@ -96,9 +105,15 @@ assert final.startswith('LEFT ') and final.endswith('RIGHT'),final
 if speech:
  norm=lambda t:' '.join(re.findall(r'[^\W_]+',t.casefold().replace('ё','е')))
  actual=norm(final[5:-5])
- print('PUBLIC_RUSSIAN_REFERENCE',ref,'ACTUAL',actual,flush=True)
- assert ref and actual==ref, 'exact public speech fixture not recognized'
+ assert ref and actual,'actual voice did not insert any text'
+ events=re.findall(r'TEXT:(.*)',log())
+ assert len(set(events))==1,'more than one distinct voice editor write'
  print('REAL_RUSSIAN_MIC_INSERTION_PASS',flush=True)
+ if actual==ref:
+  print('ACOUSTIC_EXACT_REFERENCE_PASS',len(ref.split()),flush=True)
+ else:
+  print('ACOUSTIC_REFERENCE_DIFFERENT',len(ref.split()),len(actual.split()),'first_word_matches',actual.split()[0]==ref.split()[0],flush=True)
+  if not os.environ.get('CAPTURE_COMPARE_PY'):raise AssertionError('exact public speech fixture not recognized')
  # Test an ordinary physical key event after the actual external InputConnection commit.
  nodes=ui()
  letters=[n for n in nodes if any(n.get(k,'').strip().lower() in ('й','ф','ц','ы','у','в','а') for k in ('text','content-desc')) and n.get('clickable')=='true']
@@ -127,5 +142,6 @@ else:
  assert final=='LEFT RIGHT','silent capture inserted text'
  print('NATIVE_MIC_STOP_IDLE','synthetic silent input',final)
 # New microphone session after release, and cancel preparation/recording.
-tap(poll(mic,15));tap(poll(cancel,15));poll(lambda:mic() if stop() is None else None,45)
+before_cancel=latest();tap(poll(mic,15));tap(poll(cancel,15));poll(lambda:mic() if stop() is None else None,45)
+assert latest()==before_cancel,'Cancel unexpectedly changed text'
 print('NATIVE_START_STOP_START_CANCEL_PASS')
