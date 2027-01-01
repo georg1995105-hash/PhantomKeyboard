@@ -65,12 +65,15 @@ def run(stage,cases,engine,proc):
             for i,num in enumerate(v):d[key][i]+=num
         d['regressions']+=int(r['semantic_errors']>m['semantic_errors'] or
                               r['S']+r['I']+r['D']>m['S']+m['I']+m['D'])
-    if stage=='DEV':
-        check(report['public_single_words']['base'][0]==34 and
-              report['pause']['base'][0]==7 and report['public_phrases']['base'][0]==3,
-              'development recognizer baseline changed')
     for group,d in sorted(report.items()):
         print('PAUSE_GROUP',stage,group,json.dumps(d,sort_keys=True),flush=True)
+    if stage=='DEV':
+        # Developer traces 53186468862 and 53187753923 on two hosted CPUs.
+        # Scores for each arm are always paired within this runner and session.
+        check(report['public_single_words']['base']==[34,27,2,6,26] and
+              report['pause']['base'] in ([7,7,1,3,3],[8,8,1,3,4]) and
+              report['public_phrases']['base']==[3,3,0,0,3],
+              'development recognizer baseline changed')
     benefit=[sum(d['base'][i]-d['test'][i] for g,d in report.items()
                  if g.startswith('pause')) for i in range(4)]
     stable=all(d['test'][i]<=d['base'][i] for d in report.values() for i in range(4))
