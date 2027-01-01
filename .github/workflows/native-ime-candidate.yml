@@ -164,11 +164,23 @@ jobs:
           timeout 160 python3 -u native-ime/voice-fixture.py "$d"
           export VOICE_FIXTURE="$d/speech.wav" VOICE_EXPECTED="$d/reference.txt"
           sudo chmod 666 /dev/kvm
-          printf 'no\n' | "$avdmanager" create avd --force --name native-smoke --package "$image"
+          export ANDROID_USER_HOME="$d/android-user"
+          export ANDROID_AVD_HOME="$d/avd"
+          mkdir -p "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME"
+          printf 'no\n' | "$avdmanager" create avd --force --name native-smoke --package "$image" --path "$ANDROID_AVD_HOME/native-smoke.avd"
+          test -s "$ANDROID_AVD_HOME/native-smoke.ini"
+          test -s "$ANDROID_AVD_HOME/native-smoke.avd/config.ini"
+          "$sdk/emulator/emulator" -list-avds | grep -Fx native-smoke
           "$sdk/emulator/emulator" -avd native-smoke -no-window -no-snapshot -wipe-data -no-boot-anim -allow-host-audio -gpu swiftshader_indirect -memory 4096 > "$d/emulator.log" 2>&1 &
           emu=$!
           trap 'timeout 10 adb emu kill >/dev/null 2>&1 || kill "$emu" 2>/dev/null || true' EXIT
-          if ! timeout 150 adb wait-for-device; then tail -40 "$d/emulator.log"; exit 1; fi
+          # Prove process survives and device appears; do not burn a timeout on a dead AVD.
+          for i in $(seq 1 50); do
+            kill -0 "$emu" || { tail -40 "$d/emulator.log"; exit 1; }
+            if [ "$(timeout 5 adb get-state 2>/dev/null || true)" = device ]; then break; fi
+            sleep 3
+          done
+          test "$(timeout 5 adb get-state)" = device
           for i in $(seq 1 50); do
             kill -0 "$emu" || { tail -40 "$d/emulator.log"; exit 1; }
             if [ "$(timeout 5 adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
