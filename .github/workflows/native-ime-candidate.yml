@@ -21,12 +21,42 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
+          fetch-depth: 1
+      - name: Resolve exact prior candidate only for smoke-only corrections
+        id: reuse
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! test -f native-ime/reuse.json; then echo "active=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          python3 - <<'PY'
+          import json,re,subprocess
+          j=json.load(open('native-ime/reuse.json'))
+          assert set(j)=={'source','tag','sha256','bytes'} and re.fullmatch('[a-f0-9]{40}',j['source']) and re.fullmatch('[a-f0-9]{64}',j['sha256']) and j['tag']=='native-candidate-'+j['source'][:12] and type(j['bytes'])==int
+          subprocess.run(['git','fetch','--depth=1','origin',j['source']],check=True,timeout=60)
+          names=subprocess.check_output(['git','diff','--name-only',j['source'],'HEAD'],text=True).splitlines()
+          assert all(p.startswith('native-ime/smoke/') or p in ['native-ime/smoke.py','native-ime/voice-fixture.py','native-ime/reuse.json','.github/workflows/native-ime-candidate.yml','native-ime/README.md'] for p in names),names
+          PY
+          tag="$(jq -er .tag native-ime/reuse.json)"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,tagName,targetCommitish,assets > "$RUNNER_TEMP/release.json"
+          python3 - <<'PY'
+          import json,os
+          j=json.load(open('native-ime/reuse.json'));r=json.load(open(os.environ['RUNNER_TEMP']+'/release.json'))
+          assert r['isDraft'] and r['tagName']==j['tag'] and r['targetCommitish']==j['source']
+          a=[x for x in r['assets'] if x['name']=='native-unsigned.apk']
+          assert len(a)==1 and a[0]['size']==j['bytes']
+          PY
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern native-unsigned.apk --dir "$RUNNER_TEMP"
+          echo "$(jq -er .sha256 native-ime/reuse.json)  $RUNNER_TEMP/native-unsigned.apk" | sha256sum -c
+          echo "active=true" >> "$GITHUB_OUTPUT"; echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - name: Materialize exact GPL corresponding source
+        if: steps.reuse.outputs.active == 'false'
         run: |
           set -euo pipefail
           python3 native-ime/prepare.py --output "$RUNNER_TEMP/keyboard-native"
           timeout 300 python3 -u native-ime/assets.py "$RUNNER_TEMP/keyboard-native"
       - name: Build real independent native keyboard
+        if: steps.reuse.outputs.active == 'false'
         shell: bash
         run: |
           set -euo pipefail
@@ -56,6 +86,28 @@ jobs:
               assert not any(x.startswith(('lib/armeabi-v7a/','lib/x86/')) for x in names)
               assert all('assets/local_voice/'+n in names for n in ('GigaAM-MIT-LICENSE','Sherpa-ONNX-Apache-LICENSE','Silero-VAD-MIT-LICENSE'))
           PY
+      - name: Preserve exact unsigned build in one non-public draft (not released)
+        if: steps.reuse.outputs.active == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="native-candidate-${GITHUB_SHA:0:12}"
+          { echo "source=$GITHUB_SHA"; echo "upstream=0c60dffb03a4e2e7a37cb82210f5299f93c03979"; sha256sum "$RUNNER_TEMP/native-unsigned.apk"; wc -c "$RUNNER_TEMP/native-unsigned.apk"; echo "status=UNSIGNED,UNVERIFIED"; } > "$RUNNER_TEMP/native-build-receipt.txt"
+          # No duplicate draft, never overwrite a previous candidate's bytes.
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "Existing candidate draft, refusing duplicate"; exit 1; fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --title "Internal unsigned native keyboard candidate" --notes "Not for installation. GPL corresponding source at exact pinned commit. Smoke and proper final signature required." "$RUNNER_TEMP/native-unsigned.apk" "$RUNNER_TEMP/native-build-receipt.txt"
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,assets,tagName
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" | jq --arg tag "$tag" -e '.[] | select(.tag_name==$tag and .draft==true)' > "$RUNNER_TEMP/draft.json"
+          python3 - <<'PY'
+          import json,os,hashlib,pathlib
+          p=pathlib.Path(os.environ['RUNNER_TEMP']);j=json.load(open(p/'draft.json'))
+          a=[x for x in j['assets'] if x['name']=='native-unsigned.apk']
+          assert j['draft'] and len(a)==1 and a[0]['size']==(p/'native-unsigned.apk').stat().st_size
+          with open(p/'native-unsigned.apk','rb') as f:sha=hashlib.file_digest(f,'sha256').hexdigest()
+          assert a[0].get('digest') is None or a[0]['digest']=='sha256:'+sha
+          print('PRESERVED_UNSIGNED',a[0]['id'],a[0]['size'],sha)
+          PY
       - name: Real keyboard and microphone smoke on Android 35
         shell: bash
         run: |
@@ -71,7 +123,7 @@ jobs:
           test -x "$tools/apksigner"; test -x "$tools/aapt2"; test -x "$tools/d8"
           "$tools/aapt2" dump badging "$RUNNER_TEMP/native-unsigned.apk" > "$RUNNER_TEMP/badging.txt"
           head -8 "$RUNNER_TEMP/badging.txt"
-          grep -F "package: name=\x27pro.veor.phantom.keyboard.ime\x27" "$RUNNER_TEMP/badging.txt"
+          grep -F "package: name='pro.veor.phantom.keyboard.ime'" "$RUNNER_TEMP/badging.txt"
           "$tools/aapt2" dump permissions "$RUNNER_TEMP/native-unsigned.apk" > "$RUNNER_TEMP/permissions.txt"
           grep -F 'android.permission.RECORD_AUDIO' "$RUNNER_TEMP/permissions.txt"
           ! grep -F 'android.permission.INTERNET' "$RUNNER_TEMP/permissions.txt"
@@ -82,15 +134,38 @@ jobs:
           "$tools/apksigner" verify --print-certs "$RUNNER_TEMP/native-test.apk"
           # Tiny separate synthetic editor: no fixture code inside the actual keyboard.
           d="$RUNNER_TEMP/native-probe"; mkdir -p "$d/classes" "$d/dex"
-          javac -source 8 -target 8 -classpath "$sdk/platforms/android-37.1/android.jar" -d "$d/classes" native-ime/smoke/ProbeActivity.java
-          "$tools/d8" --min-api 32 --lib "$sdk/platforms/android-37.1/android.jar" --output "$d/dex" $(find "$d/classes" -name '*.class')
-          "$tools/aapt2" link --manifest native-ime/smoke/AndroidManifest.xml -I "$sdk/platforms/android-37.1/android.jar" -o "$d/probe-unsigned.apk"
+          # Reuse an installed API platform for the separate observer; use 37.1 only when available.
+          androidjar="$sdk/platforms/android-37.1/android.jar"
+          if ! test -r "$androidjar"; then androidjar="$sdk/platforms/android-35/android.jar"; test -r "$androidjar" || timeout 180 "$sdkmanager" --install 'platforms;android-35'; fi
+          javac -source 8 -target 8 -classpath "$androidjar" -d "$d/classes" native-ime/smoke/ProbeActivity.java
+          "$tools/d8" --min-api 32 --lib "$androidjar" --output "$d/dex" $(find "$d/classes" -name '*.class')
+          "$tools/aapt2" link --manifest native-ime/smoke/AndroidManifest.xml -I "$androidjar" -o "$d/probe-unsigned.apk"
           (cd "$d/dex"; zip -q "$d/probe-unsigned.apk" classes.dex)
           "$tools/zipalign" -f 4 "$d/probe-unsigned.apk" "$d/probe-aligned.apk"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/native-test.jks" --ks-pass pass:android --key-pass pass:android --out "$d/probe.apk" "$d/probe-aligned.apk"
+          o="$d/observer"; mkdir -p "$o/classes" "$o/dex"
+          javac -source 8 -target 8 -classpath "$androidjar" -d "$o/classes" native-ime/smoke/UiProbe.java
+          "$tools/d8" --min-api 32 --lib "$androidjar" --output "$o/dex" $(find "$o/classes" -name '*.class')
+          "$tools/aapt2" link --manifest native-ime/smoke/ObserverManifest.xml -I "$androidjar" -o "$o/observer-unsigned.apk"
+          (cd "$o/dex"; zip -q "$o/observer-unsigned.apk" classes.dex)
+          "$tools/zipalign" -f 4 "$o/observer-unsigned.apk" "$o/observer-aligned.apk"
+          "$tools/apksigner" sign --ks "$RUNNER_TEMP/native-test.jks" --ks-pass pass:android --key-pass pass:android --out "$o/observer.apk" "$o/observer-aligned.apk"
+          # Only public licensed synthetic test input; no physical/user microphone.
+          if ! command -v pulseaudio >/dev/null || ! command -v paplay >/dev/null || ! command -v ffmpeg >/dev/null; then
+            sudo apt-get -qq update
+            sudo apt-get -qq install -y --no-install-recommends pulseaudio pulseaudio-utils ffmpeg
+          fi
+          export XDG_RUNTIME_DIR="$d/pulse-runtime"; mkdir -m700 -p "$XDG_RUNTIME_DIR"
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=phantom_voice rate=16000 channels=1 channel_map=mono
+          pactl set-default-source phantom_voice.monitor
+          pactl set-source-mute phantom_voice.monitor 0
+          export PULSE_SOURCE=phantom_voice.monitor
+          timeout 160 python3 -u native-ime/voice-fixture.py "$d"
+          export VOICE_FIXTURE="$d/speech.wav" VOICE_EXPECTED="$d/reference.txt"
           sudo chmod 666 /dev/kvm
           printf 'no\n' | "$avdmanager" create avd --force --name native-smoke --package "$image"
-          "$sdk/emulator/emulator" -avd native-smoke -no-window -no-snapshot -wipe-data -no-boot-anim -gpu swiftshader_indirect -memory 4096 > "$d/emulator.log" 2>&1 &
+          "$sdk/emulator/emulator" -avd native-smoke -no-window -no-snapshot -wipe-data -no-boot-anim -allow-host-audio -gpu swiftshader_indirect -memory 4096 > "$d/emulator.log" 2>&1 &
           emu=$!
           trap 'timeout 10 adb emu kill >/dev/null 2>&1 || kill "$emu" 2>/dev/null || true' EXIT
           if ! timeout 150 adb wait-for-device; then tail -40 "$d/emulator.log"; exit 1; fi
@@ -100,21 +175,42 @@ jobs:
             sleep 3
           done
           test "$(timeout 5 adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          # Fresh Google APIs test AVD only: use a real Russian system locale, not a fake layout.
+          adb root
+          timeout 45 adb wait-for-device
+          adb shell setprop persist.sys.locale ru-RU
+          adb shell settings put system system_locales ru-RU
+          adb reboot
+          timeout 150 adb wait-for-device
+          for i in $(seq 1 50); do
+            kill -0 "$emu" || { tail -40 "$d/emulator.log"; exit 1; }
+            if [ "$(timeout 5 adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; then break; fi
+            sleep 3
+          done
+          test "$(timeout 5 adb shell getprop sys.boot_completed | tr -d '\r')" = 1
+          test "$(adb shell getprop persist.sys.locale | tr -d '\r')" = ru-RU
+          adb unroot
+          timeout 45 adb wait-for-device
           adb shell input keyevent 82
           adb shell settings put global window_animation_scale 0
           adb shell settings put global transition_animation_scale 0
           adb shell settings put global animator_duration_scale 0
           timeout 90 adb install -r "$RUNNER_TEMP/native-test.apk"
           timeout 45 adb install -r "$d/probe.apk"
-          adb emu avd hostmicon || true
-          timeout 240 python3 -u native-ime/smoke.py | tee "$d/result.txt"
+          timeout 45 adb install -r "$o/observer.apk"
+          adb emu avd hostmicon
+          timeout 320 python3 -u native-ime/smoke.py | tee "$d/result.txt"
           grep -F NATIVE_START_STOP_START_CANCEL_PASS "$d/result.txt"
-          { echo "source=$GITHUB_SHA"; echo "upstream=0c60dffb03a4e2e7a37cb82210f5299f93c03979"; sha256sum "$RUNNER_TEMP/native-unsigned.apk"; cat "$d/result.txt"; } > "$RUNNER_TEMP/native-candidate-receipt.txt"
-      - name: Preserve exact unsigned bytes in private draft of public repository (no Actions storage)
+          grep -F REAL_RUSSIAN_MIC_INSERTION_PASS "$d/result.txt"
+          grep -F ORDINARY_TYPING_AFTER_VOICE_PASS "$d/result.txt"
+          product="$GITHUB_SHA"; if test -f native-ime/reuse.json; then product="$(jq -er .source native-ime/reuse.json)"; fi
+          { echo "product_source=$product"; echo "smoke_source=$GITHUB_SHA"; echo "upstream=0c60dffb03a4e2e7a37cb82210f5299f93c03979"; sha256sum "$RUNNER_TEMP/native-unsigned.apk"; cat "$d/result.txt"; } > "$RUNNER_TEMP/native-candidate-receipt.txt"
+      - name: Attach verified smoke receipt to the exact existing draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           tag="native-candidate-${GITHUB_SHA:0:12}"
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --title "Internal unsigned native keyboard candidate" --notes "Not for installation. GPL corresponding source at exact pinned commit. Temporary signer only used in hosted smoke; proper final signature required." "$RUNNER_TEMP/native-unsigned.apk" "$RUNNER_TEMP/native-candidate-receipt.txt"
+          if test -f native-ime/reuse.json; then tag="$(jq -er .tag native-ime/reuse.json)"; fi
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,assets,tagName
+          gh release upload "$tag" --repo "$GITHUB_REPOSITORY" "$RUNNER_TEMP/native-candidate-receipt.txt"
