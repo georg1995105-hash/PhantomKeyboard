@@ -1,11 +1,19 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
 """Actual installed IME + synthetic editor; no test-only path in product."""
-import subprocess,time,re,sys,os,json,base64,pathlib
+import subprocess,time,re,sys,os,json,base64,pathlib,traceback
 def run(*a,timeout=25,check=True):
  p=subprocess.run(['adb',*a],capture_output=True,text=True,timeout=timeout)
  if check and p.returncode:raise RuntimeError('adb '+str(a)+': '+p.stderr[-300:])
  return p.stdout
+def failure(typ,value,tb):
+ traceback.print_exception(typ,value,tb)
+ try:
+  print('ANDROID_AUDIO_RECORD',run('shell','dumpsys','audio',timeout=5,check=False)[-2500:])
+  print('ANDROID_RUNTIME_ERRORS',run('logcat','-d','-t','150','-s','AndroidRuntime:E','NATIVE_PROBE:I','*:S',check=False)[-3000:])
+  print('VISIBLE_VOICE_UI',[(label(n),n.get('bounds')) for n in ui() if label(n).strip()][:35])
+ except Exception:pass
+sys.excepthook=failure
 def poll(call,sec=30):
  until=time.monotonic()+sec
  while time.monotonic()<until:
@@ -40,6 +48,21 @@ def mic():
  return node(lambda n:any(k in label(n) for k in ('voice input','voice typing','microphone','голосовой ввод','микрофон','голосовой набор','voice','голос')) and 'остановить' not in label(n) and 'отменить' not in label(n))
 def stop():return node(lambda n:'остановить и вставить текст' in label(n))
 def cancel():return node(lambda n:'отменить диктовку' in label(n))
+# Prove actual Android host-audio transport independently before attributing
+# an empty result to the keyboard. The fixture never retains raw samples.
+speech=os.environ.get('VOICE_FIXTURE')
+if speech:
+ run('shell','pm','grant','publicvoice.smoke','android.permission.RECORD_AUDIO')
+ run('logcat','-c')
+ run('shell','am','start','-W','-n','publicvoice.smoke/.ProbeActivity','--ez','calibrate','true')
+ poll(lambda:'CAL_READY' in log(),12)
+ print('HOST_SOURCE_OUTPUTS',subprocess.run(['pactl','list','short','source-outputs'],capture_output=True,text=True).stdout.strip(),flush=True)
+ subprocess.run(['paplay','--device=phantom_voice',speech],check=True,timeout=20)
+ cal=poll(lambda:re.search(r'CAL_RESULT:(\d+):(\d+):([0-9.Ee-]+)',log()),12)
+ frames,nz,peak=int(cal.group(1)),int(cal.group(2)),float(cal.group(3))
+ print('INDEPENDENT_ANDROID_MIC_PCM',frames,nz,peak,flush=True)
+ assert frames>32000 and nz>800 and peak>.015,'virtual host speech did not reach actual Android AudioRecord'
+ run('shell','am','force-stop','publicvoice.smoke')
 IME='pro.veor.phantom.keyboard.ime/helium314.keyboard.latin.LatinIME'
 run('shell','ime','enable',IME);run('shell','ime','set',IME)
 assert IME in run('shell','settings','get','secure','default_input_method')
@@ -61,6 +84,9 @@ poll(lambda:node(lambda n:'говори' in label(n) or 'распознаван�
 speech=os.environ.get('VOICE_FIXTURE')
 ref=pathlib.Path(os.environ['VOICE_EXPECTED']).read_text().strip() if speech else ''
 if speech:
+ print('PRODUCT_HOST_SOURCE_OUTPUTS',subprocess.run(['pactl','list','short','source-outputs'],capture_output=True,text=True).stdout.strip(),flush=True)
+ cfg=run('shell','dumpsys','audio',timeout=6,check=False).splitlines()
+ print('PRODUCT_ANDROID_RECORDING',[(i,line.strip()) for i,line in enumerate(cfg) if any(x in line.lower() for x in ('silenced','recordactivity','pro.veor.phantom.keyboard.ime','active recording'))][-30:],flush=True)
  p=subprocess.run(['paplay','--device=phantom_voice',speech],timeout=20)
  if p.returncode:raise AssertionError('public host sound delivery failed')
  time.sleep(.8)

@@ -159,8 +159,22 @@ jobs:
           pulseaudio --start --exit-idle-time=-1
           pactl load-module module-null-sink sink_name=phantom_voice rate=16000 channels=1 channel_map=mono
           pactl set-default-source phantom_voice.monitor
+          pactl set-default-sink phantom_voice
           pactl set-source-mute phantom_voice.monitor 0
-          export PULSE_SOURCE=phantom_voice.monitor
+          export PULSE_SERVER="$(pactl info | sed -n 's/^Server String: //p')"
+          test -n "$PULSE_SERVER"
+          export PULSE_SOURCE=phantom_voice.monitor QEMU_PA_SOURCE=phantom_voice.monitor
+          pactl list short sources
+          audio=()
+          "$sdk/emulator/emulator" -help-audio-in > "$d/audio-help.txt" 2>&1 || true
+          head -30 "$d/audio-help.txt"
+          # The installed emulator lists its own supported audio-in backend.
+          # Select Pulse only when this binary confirms the driver's name.
+          if grep -Eq '(^|[^[:alnum:]_])pa([^[:alnum:]_]|$)' "$d/audio-help.txt"; then
+            audio=(-audio-in pa); export QEMU_AUDIO_DRV=pa
+          elif grep -Eq '(^|[^[:alnum:]_])pulse([^[:alnum:]_]|$)' "$d/audio-help.txt"; then
+            audio=(-audio-in pulse); export QEMU_AUDIO_DRV=pa
+          fi
           timeout 160 python3 -u native-ime/voice-fixture.py "$d"
           export VOICE_FIXTURE="$d/speech.wav" VOICE_EXPECTED="$d/reference.txt"
           sudo chmod 666 /dev/kvm
@@ -171,7 +185,7 @@ jobs:
           test -s "$ANDROID_AVD_HOME/native-smoke.ini"
           test -s "$ANDROID_AVD_HOME/native-smoke.avd/config.ini"
           "$sdk/emulator/emulator" -list-avds | grep -Fx native-smoke
-          "$sdk/emulator/emulator" -avd native-smoke -no-window -no-snapshot -wipe-data -no-boot-anim -allow-host-audio -gpu swiftshader_indirect -memory 4096 > "$d/emulator.log" 2>&1 &
+          "$sdk/emulator/emulator" -avd native-smoke -no-window -no-snapshot -wipe-data -no-boot-anim -allow-host-audio "${audio[@]}" -gpu swiftshader_indirect -memory 4096 > "$d/emulator.log" 2>&1 &
           emu=$!
           trap 'timeout 10 adb emu kill >/dev/null 2>&1 || kill "$emu" 2>/dev/null || true' EXIT
           # Prove process survives and device appears; do not burn a timeout on a dead AVD.
