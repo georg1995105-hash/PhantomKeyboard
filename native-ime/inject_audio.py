@@ -43,14 +43,14 @@ with wave.open(sys.argv[1],'rb') as w:
  assert w.getframerate()==16000 and w.getnchannels()==1 and w.getsampwidth()==2 and w.getnframes()<=160000
  pcm=w.readframes(w.getnframes())
 pcm=b'\0'*6400+pcm+b'\0'*16000 # 0.2s lead and 0.5s trailing silence
-count=(len(pcm)+639)//640
+# Official AOSP sample uses 300ms chunks, non-realtime queue-preserving
+# delivery, a format on each packet, and no client pacing in that mode.
+chunk_bytes=16000*300//1000*2
+count=(len(pcm)+chunk_bytes-1)//chunk_bytes
 def packets():
- start=time.monotonic()
  for i in range(count):
-  part=pcm[i*640:(i+1)*640].ljust(640,b'\0')
-  # Official AudioPacket: format=1, timestamp=2, audio=3.
-  yield (blob(0x0a,fmt) if i==0 else b'')+uint(0x10,time.time_ns()//1000)+blob(0x1a,part)
-  time.sleep(max(0,start+(i+1)*.02-time.monotonic()))
+  part=pcm[i*chunk_bytes:(i+1)*chunk_bytes]
+  yield blob(0x0a,fmt)+blob(0x1a,part)
 channel=grpc.insecure_channel('127.0.0.1:'+str(port))
 try:
  grpc.channel_ready_future(channel).result(timeout=8)

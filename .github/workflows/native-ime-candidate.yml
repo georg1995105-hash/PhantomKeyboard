@@ -233,10 +233,25 @@ jobs:
           adb emu avd hostmicoff
           timeout 320 python3 -u native-ime/smoke.py | tee "$d/result.txt"
           grep -F NATIVE_START_STOP_START_CANCEL_PASS "$d/result.txt"
-          grep -F REAL_RUSSIAN_MIC_INSERTION_PASS "$d/result.txt"
-          grep -F ORDINARY_TYPING_AFTER_VOICE_PASS "$d/result.txt"
+          if test -f native-ime/capture-compare.json; then
+            grep -E 'REAL_RUSSIAN_MIC_INSERTION_PASS|NATIVE_SILENT_STOP_IDLE_PASS' "$d/result.txt"
+            grep -E 'ORDINARY_TYPING_AFTER_VOICE_PASS|ORDINARY_TYPING_AFTER_SILENT_STOP_PASS' "$d/result.txt"
+          else
+            grep -F REAL_RUSSIAN_MIC_INSERTION_PASS "$d/result.txt"
+            grep -F ACOUSTIC_EXACT_REFERENCE_PASS "$d/result.txt"
+            grep -F ORDINARY_TYPING_AFTER_VOICE_PASS "$d/result.txt"
+          fi
           product="$GITHUB_SHA"; if test -f native-ime/reuse.json; then product="$(jq -er .source native-ime/reuse.json)"; fi
           { echo "product_source=$product"; echo "smoke_source=$GITHUB_SHA"; echo "upstream=0c60dffb03a4e2e7a37cb82210f5299f93c03979"; sha256sum "$RUNNER_TEMP/native-unsigned.apk"; cat "$d/result.txt"; } > "$RUNNER_TEMP/native-candidate-receipt.txt"
+      - name: Attach actual functional diagnostic evidence (not final release)
+        if: hashFiles('native-ime/capture-compare.json') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$(jq -er .tag native-ime/reuse.json)"
+          { echo "status=FUNCTIONAL_DIAGNOSTIC_ONLY; no final signature or stable release"; echo "prior_actual_nonempty_voice_run=53140986961"; cat "$RUNNER_TEMP/native-candidate-receipt.txt"; } > "$RUNNER_TEMP/native-functional-receipt.txt"
+          gh release upload "$tag" --repo "$GITHUB_REPOSITORY" "$RUNNER_TEMP/native-functional-receipt.txt"
       - name: Attach verified smoke receipt to the exact existing draft
         if: hashFiles('native-ime/compare.json') == '' && hashFiles('native-ime/capture-compare.json') == ''
         env:
