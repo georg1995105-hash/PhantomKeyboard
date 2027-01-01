@@ -18,6 +18,7 @@ def main():
   if s.count(old)!=n:raise SystemExit(f'anchor mismatch {p.name}: {old[:90]!r} has {s.count(old)}, expected {n}')
   p.write_text(s.replace(old,new))
  b='app/build.gradle.kts'
+ edit(b,'compileSdk = 37','compileSdk { version = release(37) { minorApiLevel = 1 } }')
  edit(b,'applicationId = "helium314.keyboard"','applicationId = "pro.veor.phantom.keyboard.ime"')
  edit(b,'minSdk = 21','minSdk = 32')
  edit(b,'versionCode = 4201','versionCode = 10001')

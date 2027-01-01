@@ -34,7 +34,7 @@ jobs:
           sdk="$ANDROID_HOME"
           sdkmanager="$sdk/cmdline-tools/latest/bin/sdkmanager"
           test -x "$sdkmanager"
-          if ! test -r "$sdk/platforms/android-37/android.jar"; then timeout 240 "$sdkmanager" --install 'platforms;android-37'; fi
+          if ! test -r "$sdk/platforms/android-37.1/android.jar"; then timeout 240 "$sdkmanager" --install 'platforms;android-37.1'; fi
           if ! test -r "$sdk/ndk/28.0.13004108/source.properties"; then timeout 260 "$sdkmanager" --install 'ndk;28.0.13004108'; fi
           cd "$RUNNER_TEMP/keyboard-native"
           chmod +x gradlew
@@ -82,9 +82,9 @@ jobs:
           "$tools/apksigner" verify --print-certs "$RUNNER_TEMP/native-test.apk"
           # Tiny separate synthetic editor: no fixture code inside the actual keyboard.
           d="$RUNNER_TEMP/native-probe"; mkdir -p "$d/classes" "$d/dex"
-          javac -source 8 -target 8 -classpath "$sdk/platforms/android-37/android.jar" -d "$d/classes" native-ime/smoke/ProbeActivity.java
-          "$tools/d8" --min-api 32 --lib "$sdk/platforms/android-37/android.jar" --output "$d/dex" $(find "$d/classes" -name '*.class')
-          "$tools/aapt2" link --manifest native-ime/smoke/AndroidManifest.xml -I "$sdk/platforms/android-37/android.jar" -o "$d/probe-unsigned.apk"
+          javac -source 8 -target 8 -classpath "$sdk/platforms/android-37.1/android.jar" -d "$d/classes" native-ime/smoke/ProbeActivity.java
+          "$tools/d8" --min-api 32 --lib "$sdk/platforms/android-37.1/android.jar" --output "$d/dex" $(find "$d/classes" -name '*.class')
+          "$tools/aapt2" link --manifest native-ime/smoke/AndroidManifest.xml -I "$sdk/platforms/android-37.1/android.jar" -o "$d/probe-unsigned.apk"
           (cd "$d/dex"; zip -q "$d/probe-unsigned.apk" classes.dex)
           "$tools/zipalign" -f 4 "$d/probe-unsigned.apk" "$d/probe-aligned.apk"
           "$tools/apksigner" sign --ks "$RUNNER_TEMP/native-test.jks" --ks-pass pass:android --key-pass pass:android --out "$d/probe.apk" "$d/probe-aligned.apk"
