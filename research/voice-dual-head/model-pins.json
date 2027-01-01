@@ -1,0 +1,63 @@
+{
+  "current": {
+    "LICENSE": [
+      1061,
+      "ce2b0fb3073e5598c938252c71033711ee9977e1",
+      true
+    ],
+    "decoder.onnx": [
+      4600143,
+      "af4b2b18119edd8886f7f1707e425fdf6d33b04fecee10694946c097b75073d2"
+    ],
+    "encoder.int8.onnx": [
+      240077125,
+      "fb46dc31e87e4984dae9a2505dceb2cb9bf7b45dc12992dd09425dc0a773ce9d"
+    ],
+    "joiner.onnx": [
+      2712927,
+      "5dd00da87105cefba92ee239a04d6e1fdb8b22c3e8240223aa435da732828aee"
+    ],
+    "tokens.txt": [
+      9982,
+      "4af4f59269ff664ea6a55838b12fa0cb5e07bd5e019202b4d38b3fbc9275e923"
+    ]
+  },
+  "current_url": "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-transducer-punct-giga-am-v4-ru-en-2026-11-28/resolve/963201ca6ea635f0c37efa8b1d1ab62f9b47cdb1/",
+  "official": {
+    "LICENSE": [
+      1061,
+      "ce2b0fb3073e5598c938252c71033711ee9977e1",
+      true
+    ],
+    "config.json": [
+      2826,
+      "05bc09964ee47e29c1e926ef01d70978e3d686d102f1ca0324067bead88682ca"
+    ],
+    "e2e_tokenizer.model": [
+      14686,
+      "f547bcb38e071694ef1ddb25d9d40c86b4ab88cd0b16ab9fd52f27dd52c48e39"
+    ],
+    "model.safetensors": [
+      486276070,
+      "2c38690c38edbd9dfc2190f1a2dacdcfbea2a692078457fc145a6034c031840a"
+    ],
+    "modeling_gigaam.py": [
+      177771,
+      "dc0b2b56e98c55dddcce2ec6400ea8df3958883a700c153a869577bcf4f52db8"
+    ],
+    "raw_tokenizer.model": [
+      15374,
+      "dcbe2598d1b374065091832970593a06065d498a43fbb1787de73e180d0556bc"
+    ],
+    "vad.safetensors": [
+      5378188,
+      "fd8dfeba717992416d7f76689977c4ae9e9cc99737c1853ed625355b9f2bf692"
+    ],
+    "vad_config.json": [
+      767,
+      "f683e1c84599c2ae92f0b301a2fdb1b18583f9a1",
+      true
+    ]
+  },
+  "official_url": "https://huggingface.co/ai-sage/GigaAM-v4/resolve/9fe3ebf50c9e0cce5eed60d546938632238b6a96/"
+}
