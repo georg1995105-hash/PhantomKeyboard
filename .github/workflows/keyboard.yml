@@ -1,0 +1,28 @@
+name: Проверка клавиатуры
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Компиляция и тесты локальной диктовки
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME/platforms/android-35/android.jar"
+          test -r "$sdk"
+          out="$RUNNER_TEMP/keyboard-classes"
+          mkdir -p "$out"
+          find src/main/java src/test/java -name '*.java' -print | sort > "$RUNNER_TEMP/keyboard-sources"
+          javac -encoding UTF-8 --release 11 -classpath "$sdk" -d "$out" @"$RUNNER_TEMP/keyboard-sources"
+          java -ea -cp "$out" pro.veor.phantom.keyboard.AutoRulesChecks
+          java -ea -cp "$out" pro.veor.phantom.keyboard.SingleFinalConfidenceChecks
