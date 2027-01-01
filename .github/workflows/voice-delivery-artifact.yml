@@ -1,0 +1,38 @@
+name: Public owned voice helper artifact
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  helper:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile the independently owned delivery helper only
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME/platforms/android-35/android.jar"
+          test -r "$sdk"
+          python3 -m py_compile tools/integrate_voice_session.py
+          classes="$RUNNER_TEMP/owned-delivery-classes"
+          out="$RUNNER_TEMP/owned-delivery"
+          mkdir -p "$classes" "$out"
+          src=src/main/java/pro/veor/phantom/keyboard
+          javac -encoding UTF-8 --release 11 -cp "$sdk" -d "$classes" \
+            "$src/Finalization.java" "$src/FinalDeliveryAdapter.java" \
+            "$src/AndroidEditorBinding.java" "$src/OwnedFinalEditor.java" "$src/DictatedTail.java"
+          jar --create --no-manifest --date=2026-01-01T00:00:00Z --file "$out/voice-delivery.jar" -C "$classes" .
+          cp tools/integrate_voice_session.py "$out/integrate_voice_session.py"
+          python3 -c 'import sys,zipfile; p=sys.argv[1]; z=zipfile.ZipFile(p); n=[v for v in z.namelist() if not v.endswith("/")]; roots={"Finalization","FinalDeliveryAdapter","AndroidEditorBinding","OwnedFinalEditor","DictatedTail"}; prefix="pro/veor/phantom/keyboard/"; observed={v[len(prefix):].split("$")[0].removesuffix(".class") for v in n}; assert all(v.startswith(prefix) and v.endswith(".class") for v in n) and observed==roots and len(n)==len(set(n)); print("OWNED_HELPER_CLASS_SET_PASS",len(n))' "$out/voice-delivery.jar"
+          test "$(du -sb "$out" | cut -f1)" -lt 100000
+          (cd "$out"; sha256sum voice-delivery.jar integrate_voice_session.py > SHA256SUMS; cat SHA256SUMS)
+      - name: Preserve the owned code and source integration patch
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: owned-voice-delivery
+          path: ${{ runner.temp }}/owned-delivery/
+          if-no-files-found: error
+          retention-days: 7
