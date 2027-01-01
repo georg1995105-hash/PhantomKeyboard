@@ -56,12 +56,11 @@ if speech:
  run('logcat','-c')
  run('shell','am','start','-W','-n','publicvoice.smoke/.ProbeActivity','--ez','calibrate','true')
  poll(lambda:'CAL_READY' in log(),12)
- print('HOST_SOURCE_OUTPUTS',subprocess.run(['pactl','list','short','source-outputs'],capture_output=True,text=True).stdout.strip(),flush=True)
- subprocess.run(['paplay','--device=phantom_voice',speech],check=True,timeout=20)
+ subprocess.run(['/usr/bin/python3','native-ime/inject_audio.py',speech],check=True,timeout=30)
  cal=poll(lambda:re.search(r'CAL_RESULT:(\d+):(\d+):([0-9.Ee-]+)',log()),12)
  frames,nz,peak=int(cal.group(1)),int(cal.group(2)),float(cal.group(3))
  print('INDEPENDENT_ANDROID_MIC_PCM',frames,nz,peak,flush=True)
- assert frames>32000 and nz>800 and peak>.015,'virtual host speech did not reach actual Android AudioRecord'
+ assert frames>32000 and nz>800 and peak>.015,'official emulator microphone injection did not reach actual Android AudioRecord'
  run('shell','am','force-stop','publicvoice.smoke')
 IME='pro.veor.phantom.keyboard.ime/helium314.keyboard.latin.LatinIME'
 run('shell','ime','enable',IME);run('shell','ime','set',IME)
@@ -84,11 +83,10 @@ poll(lambda:node(lambda n:'говори' in label(n) or 'распознаван�
 speech=os.environ.get('VOICE_FIXTURE')
 ref=pathlib.Path(os.environ['VOICE_EXPECTED']).read_text().strip() if speech else ''
 if speech:
- print('PRODUCT_HOST_SOURCE_OUTPUTS',subprocess.run(['pactl','list','short','source-outputs'],capture_output=True,text=True).stdout.strip(),flush=True)
  cfg=run('shell','dumpsys','audio',timeout=6,check=False).splitlines()
  print('PRODUCT_ANDROID_RECORDING',[(i,line.strip()) for i,line in enumerate(cfg) if any(x in line.lower() for x in ('silenced','recordactivity','pro.veor.phantom.keyboard.ime','active recording'))][-30:],flush=True)
- p=subprocess.run(['paplay','--device=phantom_voice',speech],timeout=20)
- if p.returncode:raise AssertionError('public host sound delivery failed')
+ p=subprocess.run(['/usr/bin/python3','native-ime/inject_audio.py',speech],timeout=30)
+ if p.returncode:raise AssertionError('official emulator audio injection failed')
  time.sleep(.8)
 else:time.sleep(2)
 tap(poll(stop,8))
