@@ -23,6 +23,7 @@ public final class ProbeActivity extends Activity {
    public void afterTextChanged(Editable e){}
   });
   root.addView(field,new LinearLayout.LayoutParams(-1,-2));setContentView(root);field.requestFocus();
+  field.post(()->{field.setSelection(5);Log.i("NATIVE_PROBE","CURSOR:"+field.getSelectionStart()+":"+field.getSelectionEnd());});
   Log.i("NATIVE_PROBE","READY:LEFT RIGHT");
  }
 }

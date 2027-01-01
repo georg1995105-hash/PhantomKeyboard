@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 
 /** Separate synthetic test observer. No application/editor modifications. */
 public final class UiProbe extends Instrumentation {
+    private String clickLabel;
     private static String text(CharSequence x){return x==null?"":x.toString();}
     private static String bounds(Rect r){return "["+r.left+","+r.top+"]["+r.right+","+r.bottom+"]";}
     private static void collect(AccessibilityNodeInfo n,JSONArray out,int depth)throws Exception{
@@ -30,7 +31,21 @@ public final class UiProbe extends Instrumentation {
             for(int i=0;i<n.getChildCount();i++){AccessibilityNodeInfo c=n.getChild(i);if(c!=null)collect(c,out,depth+1);}
         }finally{n.recycle();}
     }
-    @Override public void onCreate(Bundle args){super.onCreate(args);start();}
+    private static boolean click(AccessibilityNodeInfo n,String label,int depth){
+        if(n==null||depth>32)return false;
+        try{
+            if(n.isVisibleToUser()&&(label.equalsIgnoreCase(text(n.getText()))||label.equalsIgnoreCase(text(n.getContentDescription())))&&
+                n.performAction(AccessibilityNodeInfo.ACTION_CLICK))return true;
+            for(int i=0;i<n.getChildCount();i++){AccessibilityNodeInfo c=n.getChild(i);if(c!=null&&click(c,label,depth+1))return true;}
+            return false;
+        }finally{n.recycle();}
+    }
+    @Override public void onCreate(Bundle args){
+        super.onCreate(args);
+        String encoded=args==null?null:args.getString("click64");
+        if(encoded!=null)clickLabel=new String(Base64.decode(encoded,Base64.DEFAULT),StandardCharsets.UTF_8);
+        start();
+    }
     @Override public void onStart(){
         Bundle result=new Bundle();
         try{
@@ -41,6 +56,11 @@ public final class UiProbe extends Instrumentation {
             JSONArray out=new JSONArray();
             java.util.List<AccessibilityWindowInfo> windows=a.getWindows();
             for(int i=0;i<5&&windows.isEmpty();i++){Thread.sleep(150);windows=a.getWindows();}
+            if(clickLabel!=null){
+                boolean done=false;
+                for(AccessibilityWindowInfo w:windows)if(w.getType()==AccessibilityWindowInfo.TYPE_INPUT_METHOD&&click(w.getRoot(),clickLabel,0)){done=true;break;}
+                result.putString("clicked",Boolean.toString(done));finish(android.app.Activity.RESULT_OK,result);return;
+            }
             for(AccessibilityWindowInfo w:windows){
                 if(w.getType()==AccessibilityWindowInfo.TYPE_INPUT_METHOD){
                     Rect r=new Rect();w.getBoundsInScreen(r);
