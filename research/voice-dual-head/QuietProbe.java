@@ -13,7 +13,7 @@ public final class QuietProbe {
         if (!Arrays.equals(x,before) || y.length!=x.length-160*34 ||
             y[24*160-1]!=-2000 || y[40*160]!=-2000 || y[y.length-1]!=-2000)
             throw new IllegalStateException("guard bands / sample boundaries");
-        Arrays.fill(x,160*39,160*59,(short)52);
+        Arrays.fill(x,160*39,160*59,(short)1);
         if (QuietInterior.forRecognition(x)!=x) throw new IllegalStateException("quiet syllable");
         Arrays.fill(x,(short)0);
         if (QuietInterior.forRecognition(x)!=x) throw new IllegalStateException("silence");

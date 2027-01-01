@@ -19,6 +19,8 @@ def cohort(cases):
             gap=np.rint(rng.normal(0,level,16*dur)).astype('<i2').tobytes()
             g=('synthetic_' if group.startswith('synthetic_') else '')+'pause_'+str(dur)
             more.append((g,ref,p[:2*k]+gap+p[2*k:]))
+            # Real inserted pauses and generated critical controls at both longer durations.
+            more.append((g+'_digital',ref,p[:2*k]+bytes(len(gap))+p[2*k:]))
     return cases+control+more
 
 def adapt(proc,p):
@@ -40,6 +42,10 @@ def run(stage,cases,engine,proc):
         old=q.sha(p)
         b,cost=adapt(proc,p)
         lat.append(cost)
+        if b!=p:
+            source=np.frombuffer(p,dtype='<i2')
+            after=np.frombuffer(b,dtype='<i2')
+            check(np.array_equal(source[source!=0],after[after!=0]),'loss of a nonzero sample')
         check(old==q.sha(p),'intact original')
         text,t0=raw_result(engine,p)
         if b==p:

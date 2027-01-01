@@ -19,7 +19,7 @@ final class QuietInterior {
                 peak=Math.max(peak,Math.abs(x));
                 energy+=(long)x*x;
             }
-            quiet[i]=peak<=48 && energy<=FRAME*14*14;
+            quiet[i]=peak==0;
             speech[i+1]=speech[i]+(energy>=FRAME*420*420 ? 1:0);
         }
         int[] skip=new int[n];
