@@ -11,6 +11,70 @@ import android.view.inputmethod.InputConnection;
  * Stop requests drain and a real Handler deadline; no path sends an editor action.
  */
 public final class FinalDeliveryAdapter {
+    /**
+     * Per-recording UI liveness. A new generation always needs a new object.
+     * The owner checks visibility, editor identity and microphone permission
+     * before each renewal. Capture checks never renew the lease. Callbacks
+     * are not run while holding these locks, except for the monotonic timer.
+     */
+    public static final class CapturePermit {
+        private static final long TTL_MS=1200;
+        private final Thread owner=Thread.currentThread();
+        private final java.util.function.LongSupplier clock;
+        private final java.util.concurrent.atomic.AtomicInteger stop;
+        private long last, deadline;
+        private boolean closed, stopped;
+
+        public CapturePermit(java.util.function.LongSupplier elapsedRealtime,
+                             java.util.concurrent.atomic.AtomicInteger signal) {
+            clock=java.util.Objects.requireNonNull(elapsedRealtime);
+            stop=java.util.Objects.requireNonNull(signal);
+            long now=clock.getAsLong();
+            if(stop.get()!=0||now<0||now>Long.MAX_VALUE-TTL_MS)
+                throw new IllegalStateException("inactive capture");
+            last=now;
+            deadline=now+TTL_MS;
+        }
+        private boolean check(boolean heartbeat) {
+            if(closed||stop.get()==2)return false;
+            long now=clock.getAsLong();
+            if(now<last||now>=deadline||now>Long.MAX_VALUE-TTL_MS){
+                revoke();
+                return false;
+            }
+            last=now;
+            if(heartbeat)deadline=now+TTL_MS;
+            return true;
+        }
+        public synchronized boolean renew(){
+            return Thread.currentThread()==owner&&!stopped&&stop.get()==0&&check(true);
+        }
+        /** Check immediately before and after the platform start and before each read. */
+        public synchronized boolean mayRead(){
+            return !stopped&&stop.get()==0&&check(false);
+        }
+        /** An explicit Stop keeps only the last already-issued read. */
+        public synchronized boolean retainInFlight(){
+            if(closed||stop.get()==2)return false;
+            if(stopped)return stop.get()==1;
+            return check(false);
+        }
+        /** Stop the producer before a potentially slow cursor query on the owner thread. */
+        public synchronized boolean stopBeforeEditor(){
+            if(Thread.currentThread()!=owner||stopped||!check(false)||!stop.compareAndSet(0,1))
+                return false;
+            stopped=true;
+            return true;
+        }
+        public synchronized boolean draining(){
+            return stopped&&!closed&&stop.get()==1;
+        }
+        public synchronized void revoke(){
+            closed=true;
+            stop.set(2);
+        }
+    }
+
     public interface Route {
         Object currentToken();
         InputConnection currentConnection();
