@@ -34,6 +34,10 @@ final class OwnedFinalEditor implements Finalization.Editor {
         return own.startsWith(stable) && exact(own);
     }
 
+    private static boolean splitsPair(String text,int at) {
+        return at>0&&at<text.length()&&Character.isSurrogatePair(text.charAt(at-1),text.charAt(at));
+    }
+
     @Override public boolean insertVerified(String raw) {
         if(attempted)return false;
         attempted=true;
@@ -42,17 +46,18 @@ final class OwnedFinalEditor implements Finalization.Editor {
         if(!current() || text.isEmpty() || !text.startsWith(stable) ||
                 anchor>Integer.MAX_VALUE-text.length())return false;
         boolean rewrite=!text.startsWith(own);
-        // Never feed the settled prefix back through an editor's filters.
-        // Only the mutable preview is replaceable; an append has no overlap.
-        int offset=rewrite?stable.length():own.length();
-        if(offset>0&&Character.isHighSurrogate(text.charAt(offset-1)))return false;
-        String tail=text.substring(offset);
+        // A pause may leave settled words followed by a tentative phrase. Do
+        // not include settled words in a composing range or send them again.
+        int keep=rewrite?stable.length():own.length();
+        if(splitsPair(own,keep)||splitsPair(text,keep)||keep>0&&Character.isHighSurrogate(text.charAt(keep-1)))return false;
+        String tail=text.substring(keep);
         boolean began=false,written=false;
         try {
             began=editor.beginBatch();
             if(!began||!current())return false;
             if(rewrite) {
-                if(offset>=own.length()||!editor.composingRegion(anchor+offset,anchor+own.length())||!current())return false;
+                if(keep>=own.length()||!editor.composingRegion(anchor+keep,anchor+own.length())||!current())return false;
+                // Empty tail explicitly removes only a discarded tentative phrase.
                 written=editor.commit(tail);
             } else {
                 if(!editor.finishComposition()||!current())return false;

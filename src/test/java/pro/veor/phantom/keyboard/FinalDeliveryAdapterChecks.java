@@ -7,11 +7,14 @@ public final class FinalDeliveryAdapterChecks {
     }
 
     private static final class Doc implements OwnedFinalEditor.Operations {
-        final String left="Перед [",right="] после";
-        final int anchor=left.length();
-        String value,committed;int cursor,first=-1,last=-1,commits,batches,ends,changedFrom;
+        final String left,right="] после";
+        final int anchor;
+        String value,payload;int cursor,first=-1,last=-1,commits,batches,ends;
+        int writeStart=-1,writeEnd=-1;
         boolean route=true,batch=true,finish=true,flipOnBegin,failAfterWrite;
-        Doc(String owned){value=left+owned+right;cursor=anchor+owned.length();}
+        Doc(String owned){this("Перед [",owned);}
+        Doc(String prefix,String owned){left=prefix;anchor=left.length();preview(owned);}
+        void preview(String owned){value=left+owned+right;cursor=anchor+owned.length();}
         @Override public boolean sameRoute(){return route;}
         @Override public int cursorWithOwn(String text){
             return cursor>=text.length()&&cursor<=value.length()&&
@@ -23,7 +26,7 @@ public final class FinalDeliveryAdapterChecks {
         @Override public boolean commit(String text){
             commits++;
             int a=first<0?cursor:first,b=last<0?cursor:last;
-            changedFrom=a;committed=text;
+            writeStart=a;writeEnd=b;payload=text;
             value=value.substring(0,a)+text+value.substring(b);cursor=a+text.length();
             first=last=-1;
             return !failAfterWrite;
@@ -69,18 +72,72 @@ public final class FinalDeliveryAdapterChecks {
         };
     }
 
+    private static void pauseAndResume() {
+        Clock clock=new Clock();Events ui=new Events();FinalDeliveryAdapter a=new FinalDeliveryAdapter(clock,ui);
+        Doc first=new Doc("");
+        long id=a.startBinding(bind(first));
+        must(id>0&&a.recording(id),"one active session");
+        String raw="Сегодня тихо.",stable=DictatedTail.words(raw),pending=DictatedTail.pending(raw);
+        first.preview(stable);
+        clock.advance(6000);
+        must(a.phase()==Finalization.Phase.RECORDING&&clock.pending==null&&ui.stops==0&&
+                first.commits==0&&first.text(stable)&&a.startBinding(bind(first))==0,
+                "time without Stop neither completes this session nor opens another");
+        String preview=stable+DictatedTail.addition(true,pending,"Дует ветер","");
+        String result=stable+DictatedTail.addition(true,pending,"Идёт мелкий дождь","");
+        first.preview(preview);
+        must(a.stop(id,1000)&&a.stage(id,Finalization.Stage.DECODE_FINAL),"one explicit Stop");
+        must(a.complete(id,result,preview,stable)==Finalization.Outcome.DELIVERED&&
+                first.text("Сегодня тихо. Идёт мелкий дождь")&&first.commits==1&&
+                first.writeStart==first.anchor+stable.length()&&first.writeEnd==first.anchor+preview.length()&&
+                ". Идёт мелкий дождь".equals(first.payload),"pending separator and draft only, settled text excluded");
+        must(!a.canStart()&&a.backendReleased(id),"first session released before resume");
+
+        Object field=new Object(),connection=new Object();
+        Doc next=new Doc(first.left+result,"");
+        boolean join=DictatedTail.continues(field,connection,first.cursor,1,7,field,connection,next.cursor,1,7);
+        String resumed=DictatedTail.resumed(join,true,"Продолжаем");
+        long second=a.startBinding(bind(next));
+        must(second>id&&a.recording(second)&&a.stop(second,1000),"independent next generation");
+        must(!a.cancel(id)&&!a.backendReleased(id)&&
+                a.complete(id,"поздно",preview,stable)==Finalization.Outcome.NONE&&next.commits==0,
+                "late events never reach the resumed editor");
+        must(a.complete(second,resumed,"","")==Finalization.Outcome.DELIVERED&&next.text(" Продолжаем")&&
+                next.writeStart==first.cursor&&next.writeEnd==first.cursor&&next.commits==1&&a.backendReleased(second),
+                "one fresh insertion at the verified session boundary");
+        System.out.println("PAUSE_AND_RESUME_BOUNDARY_CHECKS_PASS");
+    }
+
     public static void main(String[] args) {
+        pauseAndResume();
         Doc append=new Doc("утро");
         OwnedFinalEditor e=append.editor("утро","утро");
         must(e.insertVerified("утро сегодня")&&e.current()&&append.text("утро сегодня"),"append only unseen tail");
         must(append.commits==1&&append.batches==1&&append.ends==1&&!e.insertVerified("утро завтра"),"one batch/commit, no replay");
         Doc rewrite=new Doc("фраза черновик");
         must(rewrite.editor("фраза черновик","фраза ").insertVerified("фраза итог")&&rewrite.text("фраза итог"),"rewrite only owned preview");
-        must(rewrite.commits==1&&rewrite.changedFrom==rewrite.anchor+"фраза ".length()&&
-                "итог".equals(rewrite.committed),"settled prefix never rewritten");
+        must(rewrite.commits==1&&rewrite.writeStart==rewrite.anchor+"фраза ".length()&&
+                rewrite.writeEnd==rewrite.anchor+"фраза черновик".length()&&"итог".equals(rewrite.payload),
+                "single shorter replacement never resubmits the settled prefix");
+        Doc discard=new Doc("готово лишнее");
+        must(discard.editor("готово лишнее","готово").insertVerified("готово")&&discard.text("готово")&&
+                discard.writeStart==discard.anchor+"готово".length()&&"".equals(discard.payload),
+                "silence after a preview discards only the tentative range");
+        Doc all=new Doc("черновик");
+        must(all.editor("черновик","").insertVerified("готово")&&all.text("готово")&&
+                all.writeStart==all.anchor&&"готово".equals(all.payload),"fully provisional replacement");
+        String symbol=new String(Character.toChars(0x1f332));
+        Doc partial=new Doc(symbol+" лес");
+        must(!partial.editor(symbol+" лес",symbol.substring(0,1)).insertVerified(symbol+" роща")&&
+                partial.batches==0&&partial.commits==0,"broken UTF-16 boundary declined before any edit");
+        Doc unclear=new Doc("утро ветер");unclear.failAfterWrite=true;
+        OwnedFinalEditor uncertainTail=unclear.editor("утро ветер","утро");
+        must(!uncertainTail.insertVerified("утро дождь")&&unclear.text("утро дождь")&&
+                !uncertainTail.insertVerified("утро снег")&&unclear.commits==1&&" дождь".equals(unclear.payload),
+                "unconfirmed tail write stays single even after a later final");
         Doc shorter=new Doc("уже готово черновик");
         must(shorter.editor("уже готово черновик","уже готово").insertVerified("уже готово")&&
-                shorter.text("уже готово")&&shorter.commits==1&&shorter.committed.isEmpty(),
+                shorter.text("уже готово")&&shorter.commits==1&&shorter.payload.isEmpty(),
                 "discard only the unconfirmed preview");
         Doc split=new Doc("😃 тест");
         must(!split.editor("😃 тест","😃".substring(0,1)).insertVerified("😄 итог")&&split.commits==0,

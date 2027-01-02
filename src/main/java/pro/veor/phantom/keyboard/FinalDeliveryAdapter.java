@@ -11,6 +11,137 @@ import android.view.inputmethod.InputConnection;
  * Stop requests drain and a real Handler deadline; no path sends an editor action.
  */
 public final class FinalDeliveryAdapter {
+    /**
+     * Per-recording UI liveness. A new generation always needs a new object.
+     * The owner checks visibility, editor identity and microphone permission
+     * before each renewal. Capture checks never renew the lease. Callbacks
+     * are not run while holding these locks, except for the monotonic timer.
+     */
+    public static final class CapturePermit {
+        private static final long TTL_MS=1200;
+        private final Thread owner=Thread.currentThread();
+        private final java.util.function.LongSupplier clock;
+        private final java.util.concurrent.atomic.AtomicInteger stop;
+        private long last, deadline;
+        private boolean closed, stopped, allocated;
+
+        public CapturePermit(java.util.function.LongSupplier elapsedRealtime,
+                             java.util.concurrent.atomic.AtomicInteger signal) {
+            clock=java.util.Objects.requireNonNull(elapsedRealtime);
+            stop=java.util.Objects.requireNonNull(signal);
+            long now=clock.getAsLong();
+            if(stop.get()!=0||now<0||now>Long.MAX_VALUE-TTL_MS)
+                throw new IllegalStateException("inactive capture");
+            last=now;
+            deadline=now+TTL_MS;
+        }
+        private boolean check(boolean heartbeat) {
+            if(closed||stop.get()==2)return false;
+            long now=clock.getAsLong();
+            if(now<last||now>=deadline||now>Long.MAX_VALUE-TTL_MS){
+                revoke();
+                return false;
+            }
+            last=now;
+            if(heartbeat)deadline=now+TTL_MS;
+            return true;
+        }
+        public synchronized boolean renew(){
+            return Thread.currentThread()==owner&&!stopped&&stop.get()==0&&check(true);
+        }
+        /** Check immediately before and after the platform start and before each read. */
+        public synchronized boolean mayRead(){
+            return !stopped&&stop.get()==0&&check(false);
+        }
+        /** An explicit Stop keeps only the last already-issued read. */
+        public synchronized boolean retainInFlight(){
+            if(closed||stop.get()==2)return false;
+            if(stopped)return stop.get()==1;
+            return check(false);
+        }
+        /** Stop the producer before a potentially slow cursor query on the owner thread. */
+        public synchronized boolean stopBeforeEditor(){
+            if(Thread.currentThread()!=owner||stopped||!check(false)||!stop.compareAndSet(0,1))
+                return false;
+            stopped=true;notifyAll();
+            return true;
+        }
+        public synchronized boolean draining(){
+            return stopped&&!closed&&stop.get()==1;
+        }
+        public synchronized void revoke(){
+            closed=true;
+            stop.set(2);notifyAll();
+        }
+    }
+
+    /**
+     * Per-device serialization. The UI only changes CapturePermit and never waits on the
+     * device mutex. The closer needs no editor calls or progress from the recording loop.
+     * Platform operations in progress cannot be interrupted safely. Retire the handle
+     * once, in order, and do not deliver PCM from a read that crossed cancellation/Stop.
+     */
+    public static final class RecorderGuard {
+        private final CapturePermit permit;
+        private final Runnable release;
+        private volatile boolean retired;
+        private boolean claimed;
+        public RecorderGuard(CapturePermit p,Runnable release){
+            this.permit=java.util.Objects.requireNonNull(p);
+            this.release=java.util.Objects.requireNonNull(release);
+        }
+        public synchronized boolean start(Runnable startNative){
+            if(claimed||retired)return false;
+            claimed=true;
+            boolean ok=false;
+            try {
+                synchronized(permit){
+                    if(permit.allocated||!permit.mayRead())return false;
+                    permit.allocated=true;
+                }
+                Thread closer=new Thread(this::watch,"voice-device-owner");
+                closer.setDaemon(true);
+                closer.start();
+                if(!permit.mayRead())return false;
+                startNative.run();
+                ok=permit.mayRead();
+                return ok;
+            } finally { if(!ok)close(); }
+        }
+        private void watch(){
+            try {
+                synchronized(permit){
+                    while(!retired&&permit.mayRead())permit.wait(Math.min(100L,permit.deadline-permit.last));
+                }
+            } catch(InterruptedException ex){
+                permit.revoke();
+                Thread.currentThread().interrupt();
+            } finally {
+                // Never acquire the device mutex while holding the permit.
+                try {close();} catch(RuntimeException failure){permit.revoke();}
+            }
+        }
+        public synchronized boolean active(){return claimed&&!retired&&permit.mayRead();}
+        public synchronized int read(java.util.function.ToIntFunction<short[]> nativeRead,short[] pcm){
+            boolean keep=false;
+            try {
+                if(!active())return 0;
+                int n=nativeRead.applyAsInt(pcm);
+                keep=permit.mayRead();
+                return keep?n:0;
+            } finally {
+                if(!keep)java.util.Arrays.fill(pcm,(short)0);
+            }
+        }
+        public synchronized void close(){
+            if(retired)return;
+            retired=true;
+            synchronized(permit){permit.notifyAll();}
+            try{release.run();}
+            catch(RuntimeException ex){permit.revoke();throw ex;}
+        }
+    }
+
     public interface Route {
         Object currentToken();
         InputConnection currentConnection();
