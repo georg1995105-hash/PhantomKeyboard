@@ -79,3 +79,11 @@ jobs:
           timeout 60 adb shell am instrument -w -r pro.veor.phantom.keyboard.proof/pro.veor.phantom.keyboard.EditorProof | tee "$out/result.txt"
           grep -F 'EDITOR_PROOF_PASS real_Android_field=1 actual_inserts=2 stable_anchors=1 exact_cursor=1 quick_preparation_cancel=1 actual_handler_timeout=1 resume_overdue=1 max_synthetic_owners=1 idle_restore=1 microphone_recording=not_tested ASR=synthetic' "$out/result.txt"
           grep -F 'INSTRUMENTATION_CODE: -1' "$out/result.txt"
+          # Same installation and data. A new process must honour each failed
+          # choice without relying on the previous process's in-memory gate.
+          for mode in personal automatic; do
+            timeout 10 adb shell am force-stop pro.veor.phantom.keyboard.proof
+            timeout 45 adb shell am instrument -w -r -e restart "$mode" pro.veor.phantom.keyboard.proof/pro.veor.phantom.keyboard.EditorProof | tee "$out/restart-$mode.txt"
+            grep -F "RESTART_PROOF_PASS mode=$mode stale_rejected=1 retry=1 pairs_preserved=1" "$out/restart-$mode.txt"
+            grep -F 'INSTRUMENTATION_CODE: -1' "$out/restart-$mode.txt"
+          done

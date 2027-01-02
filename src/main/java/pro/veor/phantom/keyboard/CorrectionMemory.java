@@ -8,6 +8,10 @@ final class CorrectionMemory {
     static final int LIMIT=32, CHARS=64, BYTES=18000;
     private static final String LEGACY="PHANTOM-CORRECTIONS-1", VERSION="PHANTOM-CORRECTIONS-2";
     static final int AUTO_UNSET=0,AUTO_OFF=1,AUTO_ON=2;
+    // Only the private lock records these pending opt-outs. The profile format
+    // stays unchanged, including old explicitly enabled manual-only profiles.
+    static final int HOLD_PERSONAL=1,HOLD_AUTO=2,HOLD_BOTH=HOLD_PERSONAL|HOLD_AUTO;
+    final int pending;
     final int autoChoice;
     final AutoRules auto;
     final boolean enabled;
@@ -15,7 +19,14 @@ final class CorrectionMemory {
     private CorrectionMemory(boolean enabled,Map<String,String> pairs){this(enabled,pairs,AUTO_UNSET,AutoRules.empty());}
     private CorrectionMemory(boolean enabled,Map<String,String> pairs,int autoChoice,AutoRules auto){
         this.enabled=enabled;this.pairs=Collections.unmodifiableMap(new LinkedHashMap<>(pairs));
-        this.autoChoice=autoChoice;this.auto=auto;
+        this.autoChoice=autoChoice;this.auto=auto;this.pending=0;
+    }
+    private CorrectionMemory(CorrectionMemory source,int pending){
+        enabled=source.enabled;pairs=source.pairs;autoChoice=source.autoChoice;auto=source.auto;
+        this.pending=pending;
+    }
+    CorrectionMemory withPending(int mask){
+        return pending==mask?this:new CorrectionMemory(this,mask);
     }
     boolean autoEnabled(){return autoChoice==AUTO_ON;}
 
@@ -36,8 +47,8 @@ final class CorrectionMemory {
         void automaticSaved(boolean saved){automaticHold=!saved;}
         void personalSaved(boolean saved){if(saved)personalHold=false;}
         void resetSaved(){automaticHold=personalHold=false;}
-        boolean allowsAutomatic(CorrectionMemory memory){return !automaticHold&&memory!=null&&memory.autoEnabled();}
-        boolean allowsPersonal(CorrectionMemory memory){return !personalHold&&memory!=null&&memory.enabled;}
+        boolean allowsAutomatic(CorrectionMemory memory){return !automaticHold&&memory!=null&&(memory.pending&HOLD_AUTO)==0&&memory.autoEnabled();}
+        boolean allowsPersonal(CorrectionMemory memory){return !personalHold&&memory!=null&&(memory.pending&HOLD_PERSONAL)==0&&memory.enabled;}
 
         // Both existing suggestions and new learning candidates must obey the
         // live choice, even if a reread brought back an older enabled profile.
@@ -52,6 +63,9 @@ final class CorrectionMemory {
     }
     static CorrectionMemory empty(){return new CorrectionMemory(false,Collections.emptyMap());}
     static boolean same(CorrectionMemory a,CorrectionMemory b){
+        return a==b||(a!=null&&b!=null&&a.pending==b.pending&&sameProfile(a,b));
+    }
+    static boolean sameProfile(CorrectionMemory a,CorrectionMemory b){
         return a==b||(a!=null&&b!=null&&a.enabled==b.enabled&&a.pairs.equals(b.pairs)&&a.autoChoice==b.autoChoice&&a.auto.same(b.auto));
     }
     int size(){return pairs.size();}

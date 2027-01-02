@@ -18,7 +18,10 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
 public final class EditorProof extends Instrumentation {
-    @Override public void onCreate(Bundle args){super.onCreate(args);start();}
+    private String restart;
+    @Override public void onCreate(Bundle args){
+        super.onCreate(args);restart=args==null?null:args.getString("restart");start();
+    }
     private static void must(boolean v,String m){if(!v)throw new AssertionError(m);}
     private void ui(Runnable r){
         AtomicReference<Throwable> error=new AtomicReference<>();
@@ -128,7 +131,8 @@ public final class EditorProof extends Instrumentation {
 
     // Only the proof APK's synthetic profile. Block a real read of the base
     // file, then a real AtomicFile write while the base stays readable.
-    private void optOutProof(CorrectionStore.Async io,File root,CorrectionMemory saved,String raw,boolean failRead,boolean personal){
+    private void optOutProof(CorrectionStore.Async io,File root,CorrectionMemory saved,String raw,
+                             boolean failRead,boolean personal,boolean leavePending){
         File base=new File(root,CorrectionStore.NAME),backup=new File(root,CorrectionStore.NAME+".fixture");
         File blocked=failRead?base:new File(root,CorrectionStore.NAME+".new");
         File child=new File(blocked,"keep");
@@ -165,11 +169,66 @@ public final class EditorProof extends Instrumentation {
             CorrectionMemory.Hit phrase=choices.candidate(m,"новая фраза");
             boolean correctManual=personal?pair==null&&phrase==null:
                     pair!=null&&pair.offset==raw.indexOf("гранат")&&"гранит".equals(m.suggestion(pair.key))&&phrase!=null;
-            seen.append(CorrectionMemory.same(m,saved)&&raw.equals(edit==null?raw:edit.after)&&
+            seen.append(CorrectionMemory.sameProfile(m,saved)&&raw.equals(edit==null?raw:edit.after)&&
                     correctManual&&choices.disable(m,personal,null)!=null?"R":"!");
         }));
         await(()->seen.length()>=3,"reread after failed disable");
         ui(()->must("PXR".contentEquals(seen),"opt-out recovery read="+failRead+" personal="+personal+" "+seen));
+        if(!leavePending)verifyPending(io,saved,raw,personal);
+    }
+
+    private static CorrectionMemory fixture(String raw){
+        int start=raw.indexOf("гранат");
+        AutoRules.Selection selected=AutoRules.select(raw,start,start+6);
+        return CorrectionMemory.empty().toggle(true,true).save("гранат","гранит",true).toggleAuto(true,true)
+                .learnAuto(selected,"гранит").learnAuto(selected,"гранит").learnAuto(selected,"гранит");
+    }
+
+    // Use a fresh gate. The original process, its memory and its rejected
+    // callbacks cannot be relied on after Android stops the IME.
+    private void verifyPending(CorrectionStore.Async io,CorrectionMemory saved,String raw,boolean personal){
+        CorrectionMemory.ChoiceGate fresh=new CorrectionMemory.ChoiceGate();
+        CorrectionMemory pending=saved.withPending(personal?CorrectionMemory.HOLD_BOTH:CorrectionMemory.HOLD_AUTO);
+        CorrectionMemory disabled=personal?saved.toggle(false,true):saved.toggleAuto(false,true);
+        StringBuilder check=new StringBuilder();
+        ui(()->{
+            io.loadForFinal(4000,m->{
+                boolean manual=fresh.candidate(m,raw)!=null&&fresh.candidate(m,"новая фраза")!=null;
+                check.append(CorrectionMemory.same(m,pending)&&!fresh.allowsAutomatic(m)&&manual!=personal&&
+                        fresh.allowsPersonal(m)!=personal?"H":"!");
+            });
+            // A stale panel has the same pairs but missed the intervening refusal.
+            io.save(saved,saved.reset(true),m->check.append(m==null?"C":"!"));
+            io.reset(saved,m->check.append(m==null?"D":"!"));
+            io.save(pending,pending.remove("гранат",true),m->check.append(m!=null&&m.pending==pending.pending&&
+                    !fresh.allowsAutomatic(m)&&fresh.allowsPersonal(m)!=personal?"M":"!"));
+            io.save(pending.remove("гранат",true).withPending(pending.pending),saved,
+                    m->check.append(CorrectionMemory.same(m,pending)?"P":"!"));
+            io.save(pending,new CorrectionMemory.ChoiceGate().disable(pending,personal,null),m->check.append(CorrectionMemory.same(m,disabled)?"R":"!"));
+            io.load(m->check.append(CorrectionMemory.same(m,disabled)&&m.size()==1?"O":"!"));
+            io.save(disabled,saved,m->check.append(CorrectionMemory.same(m,saved)?"S":"!"));
+            io.load(m->{
+                CorrectionMemory.ChoiceGate next=new CorrectionMemory.ChoiceGate();
+                check.append(CorrectionMemory.same(m,saved)&&next.allowsAutomatic(m)&&next.candidate(m,raw)!=null?"E":"!");
+            });
+        });
+        await(()->check.length()>=9,"persistent opt-out, stale CAS and explicit retry");
+        ui(()->must("HCDMPROSE".contentEquals(check),"persistent opt-out personal="+personal+" "+check));
+    }
+
+    private void restartProof(boolean personal){
+        CorrectionStore.Async io=new CorrectionStore.Async(getTargetContext());
+        String raw="отметь гранат на схеме";
+        CorrectionMemory saved=fixture(raw);
+        verifyPending(io,saved,raw,personal);
+        if(personal){
+            optOutProof(io,getTargetContext().getNoBackupFilesDir(),saved,raw,false,false,true);
+        }else{
+            StringBuilder done=new StringBuilder();
+            ui(()->io.reset(saved,m->done.append(CorrectionMemory.same(m,CorrectionMemory.empty())?"Y":"!")));
+            await(()->done.length()==1,"final cleanup");
+            ui(()->must("Y".contentEquals(done),"cleanup after restart"));
+        }
     }
 
     private void profileProof(ProofActivity p){
@@ -201,18 +260,15 @@ public final class EditorProof extends Instrumentation {
         }finally{gate.countDown();}
         CorrectionMemory empty=CorrectionMemory.empty();
         String raw="отметь гранат на схеме";
-        int start=raw.indexOf("гранат");
-        AutoRules.Selection selected=AutoRules.select(raw,start,start+6);
-        CorrectionMemory saved=empty.toggle(true,true).save("гранат","гранит",true).toggleAuto(true,true)
-                .learnAuto(selected,"гранит").learnAuto(selected,"гранит").learnAuto(selected,"гранит");
+        CorrectionMemory saved=fixture(raw);
         CorrectionMemory.ChoiceGate choices=new CorrectionMemory.ChoiceGate();
         must(choices.allowsAutomatic(saved)&&saved.auto.apply(raw)!=null,"active rule before failed disable");
         ui(()->io[0].save(empty,saved,m->results.append(CorrectionMemory.same(m,saved)?"S":"!")));
         await(()->results.length()>=2,"save synthetic profile");
         File root=p.getApplicationContext().getNoBackupFilesDir();
         for(boolean personal:new boolean[]{true,false}){
-            optOutProof(io[0],root,saved,raw,true,personal);
-            optOutProof(io[0],root,saved,raw,false,personal);
+            optOutProof(io[0],root,saved,raw,true,personal,false);
+            optOutProof(io[0],root,saved,raw,false,personal,false);
         }
         ui(()->{
             io[0].save(empty,saved.toggle(false,true),m->{
@@ -229,11 +285,26 @@ public final class EditorProof extends Instrumentation {
         });
         await(()->results.length()>=7,"durable profile callbacks");
         ui(()->must(calls[0]==1&&"TSCRLDE".contentEquals(results),"late profile, CAS, reset: "+results));
+        ui(()->io[0].save(empty,saved,m->results.append(CorrectionMemory.same(m,saved)?"S":"!")));
+        await(()->results.length()==8,"prepare fresh process case");
+        ui(()->must(results.charAt(7)=='S',"new synthetic profile"));
+        // An unknown nonempty record must not reopen either mode.
+        try(java.io.FileOutputStream damaged=new java.io.FileOutputStream(new File(root,CorrectionStore.NAME+".lock"))){
+            damaged.write(127);
+        }catch(java.io.IOException ex){throw new AssertionError(ex);}
+        verifyPending(io[0],saved,raw,true);
+        optOutProof(io[0],root,saved,raw,true,true,true);
     }
     @Override public void onStart(){
         Bundle result=new Bundle();
         ProofActivity a=null;
         try{
+            if(restart!=null){
+                must("personal".equals(restart)||"automatic".equals(restart),"unknown restart stage");
+                restartProof("personal".equals(restart));
+                result.putString("stream","\nRESTART_PROOF_PASS mode="+restart+" stale_rejected=1 retry=1 pairs_preserved=1\n");
+                finish(Activity.RESULT_OK,result);return;
+            }
             Intent i=new Intent(getTargetContext(),ProofActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             a=(ProofActivity)startActivitySync(i);final ProofActivity p=a;
             await(()->p.field.hasWindowFocus()&&p.field.hasFocus(),"window-focus");

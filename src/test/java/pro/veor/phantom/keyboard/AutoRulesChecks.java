@@ -73,6 +73,18 @@ public final class AutoRulesChecks {
         CorrectionMemory durable=m.toggle(true,true).save("гранат","гранит",true);
         CorrectionMemory.ChoiceGate gate=new CorrectionMemory.ChoiceGate();
         yes(gate.allowsAutomatic(durable)&&durable.auto.apply(raw)!=null,"active rule before failed disable");
+        CorrectionMemory afterRestart=durable.withPending(CorrectionMemory.HOLD_BOTH);
+        yes(CorrectionMemory.sameProfile(durable,afterRestart)&&!CorrectionMemory.same(durable,afterRestart)&&
+                java.util.Arrays.equals(encode(durable),encode(afterRestart)),"hold is separate from unchanged profile bytes");
+        yes(!gate.allowsAutomatic(afterRestart)&&!gate.allowsPersonal(afterRestart)&&
+                gate.candidate(afterRestart,raw)==null&&gate.candidate(afterRestart,"новая фраза")==null,
+                "fresh process honours a refused personal choice");
+        CorrectionMemory onlyAuto=durable.withPending(CorrectionMemory.HOLD_AUTO);
+        yes(!gate.allowsAutomatic(onlyAuto)&&gate.allowsPersonal(onlyAuto)&&gate.candidate(onlyAuto,raw)!=null&&
+                gate.candidate(onlyAuto,"новая фраза")!=null,"fresh process respects manual mode after auto refusal");
+        CorrectionMemory onlyManual=durable.withPending(CorrectionMemory.HOLD_PERSONAL);
+        yes(gate.allowsAutomatic(onlyManual)&&!gate.allowsPersonal(onlyManual),
+                "explicit automatic consent remains separate from refused manual mode");
         CorrectionMemory.Hit existing=gate.candidate(durable,raw);
         yes(existing!=null&&existing.offset==start&&"гранит".equals(durable.suggestion(existing.key))&&
                 gate.candidate(durable,"новая фраза")!=null,"matching and new phrase before opt-out");

@@ -11,9 +11,9 @@ import java.util.concurrent.*;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
-/** Private no-backup, compare-before-commit state. One zero-byte lock file is
- * created only at explicit write/reset; guard both panel and process races.
- * If lock/storage uncertain, fail closed. No network, export or shared prefs. */
+/** Private no-backup, compare-before-commit state. The existing lock also
+ * records a pending opt-out independently of a failed AtomicFile read/write.
+ * No transcripts, pairs or settings except the two suspension bits live there. */
 final class CorrectionStore {
     static final String NAME="phantom-qa28-corrections-v1.bin";
     private static final Object LOCK=new Object();
@@ -77,7 +77,7 @@ final class CorrectionStore {
             load(pending::loaded);
         }
         void save(CorrectionMemory expected,CorrectionMemory next,Consumer<CorrectionMemory> done){
-            submit(s->s.save(expected,next)?next:null,done);
+            submit(s->s.save(expected,next),done);
         }
         void reset(CorrectionMemory expected,Consumer<CorrectionMemory> done){
             submit(s->s.reset(expected)?CorrectionMemory.empty():null,done);
@@ -102,9 +102,28 @@ final class CorrectionStore {
         synchronized(LOCK){
             if(missing()&&!guard.exists())return CorrectionMemory.empty();
             try(RandomAccessFile g=new RandomAccessFile(guard,"rw");FileLock lock=g.getChannel().tryLock()){
-                return lock==null?null:readLocked();
+                return lock==null?null:snapshot(readLocked(),pending(g));
             }catch(IOException|RuntimeException ex){return null;}
         }
+    }
+    private static CorrectionMemory snapshot(CorrectionMemory raw,int mask){
+        return raw==null?null:raw.withPending(mask);
+    }
+    // A legacy or clean lock is empty. Unknown nonempty records suspend both
+    // modes. Keep the same inode so all processes continue to share the lock.
+    private static int pending(RandomAccessFile g)throws IOException{
+        long size=g.length();
+        if(size==0)return 0;
+        if(size!=1)return CorrectionMemory.HOLD_BOTH;
+        g.seek(0);
+        int bits=g.readUnsignedByte();
+        return bits>=1&&bits<=CorrectionMemory.HOLD_BOTH?bits:CorrectionMemory.HOLD_BOTH;
+    }
+    private static void record(RandomAccessFile g,int bits)throws IOException{
+        if(bits==0)g.setLength(0);
+        else{g.seek(0);g.writeByte(bits);g.setLength(1);}
+        g.getFD().sync();
+        if(pending(g)!=bits)throw new IOException("Opt-out not confirmed");
     }
     private CorrectionMemory readLocked(){
         try(InputStream in=file.openRead()){
@@ -117,13 +136,30 @@ final class CorrectionStore {
         }catch(FileNotFoundException ex){return missing()?CorrectionMemory.empty():null;}
         catch(IOException|RuntimeException ex){return null;}
     }
-    boolean save(CorrectionMemory expected,CorrectionMemory memory){
-        if(expected==null||memory==null)return false;
+    CorrectionMemory save(CorrectionMemory expected,CorrectionMemory memory){
+        if(expected==null||memory==null)return null;
         synchronized(LOCK){
             try(RandomAccessFile g=new RandomAccessFile(guard,"rw");FileLock lock=g.getChannel().tryLock()){
-                if(lock==null||!CorrectionMemory.same(expected,readLocked()))return false;
-                return writeLocked(memory);
-            }catch(IOException|RuntimeException ex){return false;}
+                if(lock==null)return null;
+                int mask=pending(g);
+                CorrectionMemory current=readLocked();
+                // Do not change another panel's newer choice or overwrite its pairs.
+                if(mask!=expected.pending||current!=null&&!CorrectionMemory.sameProfile(expected,current))return null;
+                boolean personalOff=expected.enabled&&!memory.enabled;
+                boolean autoOff=expected.autoEnabled()&&!memory.autoEnabled();
+                int pause=personalOff?CorrectionMemory.HOLD_BOTH:autoOff?CorrectionMemory.HOLD_AUTO:0;
+                // Even if the profile is unreadable, persist the refusal alone.
+                // A failed or interrupted main write must leave this hold intact.
+                if((mask|pause)!=mask){mask|=pause;record(g,mask);}
+                if(current==null||!writeLocked(memory))return null;
+                // Only a verified change to this choice can release its hold.
+                // Saving an unrelated pair must not restore a refused mode.
+                int remaining=mask;
+                if(expected.enabled!=memory.enabled)remaining&=~CorrectionMemory.HOLD_PERSONAL;
+                if(personalOff||expected.autoChoice!=memory.autoChoice)remaining&=~CorrectionMemory.HOLD_AUTO;
+                if(remaining!=mask)record(g,remaining);
+                return memory.withPending(remaining);
+            }catch(IOException|RuntimeException ex){return null;}
         }
     }
     private boolean writeLocked(CorrectionMemory memory){
@@ -133,19 +169,22 @@ final class CorrectionStore {
             DataOutputStream d=new DataOutputStream(out);
             memory.write(d);d.flush();
             file.finishWrite(out);out=null;
-            return CorrectionMemory.same(readLocked(),memory);
+            return CorrectionMemory.sameProfile(readLocked(),memory);
         }catch(IOException|RuntimeException ex){
             if(out!=null)try{file.failWrite(out);}catch(RuntimeException ignored){}
             return false;
         }
     }
     /** Only explicit deletion of this profile. Refuse stale reset of newer
-     * valid data. Keep the empty lock inode so other processes share the lock. */
+     * valid data. Clear the opt-out record only after confirmed removal. */
     boolean reset(CorrectionMemory expected){
         synchronized(LOCK){
             try(RandomAccessFile g=new RandomAccessFile(guard,"rw");FileLock lock=g.getChannel().tryLock()){
-                if(lock==null||!CorrectionMemory.same(expected,readLocked()))return false;
-                file.delete();return missing();
+                if(lock==null||!CorrectionMemory.same(expected,snapshot(readLocked(),pending(g))))return false;
+                record(g,CorrectionMemory.HOLD_BOTH);
+                file.delete();
+                if(!missing())return false;
+                record(g,0);return true;
             }catch(IOException|RuntimeException ex){return false;}
         }
     }
