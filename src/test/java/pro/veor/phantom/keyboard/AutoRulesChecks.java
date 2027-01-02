@@ -70,26 +70,46 @@ public final class AutoRulesChecks {
         yes(CorrectionMemory.same(m,CorrectionMemory.read(encode(m))),"v2 exact roundtrip");
         yes(!new String(encode(m),java.nio.charset.StandardCharsets.UTF_8).contains("отметь"),"raw context not persisted");
         yes(!m.toggleAuto(false,true).autoEnabled(),"explicit off");
-        CorrectionMemory durable=m.toggle(true,true);
-        CorrectionMemory.AutomaticGate gate=new CorrectionMemory.AutomaticGate();
-        yes(gate.allows(durable)&&durable.auto.apply(raw)!=null,"active rule before failed disable");
+        CorrectionMemory durable=m.toggle(true,true).save("гранат","гранит",true);
+        CorrectionMemory.ChoiceGate gate=new CorrectionMemory.ChoiceGate();
+        yes(gate.allowsAutomatic(durable)&&durable.auto.apply(raw)!=null,"active rule before failed disable");
+        CorrectionMemory.Hit existing=gate.candidate(durable,raw);
+        yes(existing!=null&&existing.offset==start&&"гранит".equals(durable.suggestion(existing.key))&&
+                gate.candidate(durable,"новая фраза")!=null,"matching and new phrase before opt-out");
         CorrectionMemory off=gate.disable(durable,true,null);
-        yes(!off.enabled&&!off.autoEnabled()&&!gate.allows(durable),"manual off takes effect before storage");
+        yes(!off.enabled&&!off.autoEnabled()&&!gate.allowsAutomatic(durable)&&!gate.allowsPersonal(durable),
+                "manual off takes effect before storage");
         CorrectionMemory reread=CorrectionMemory.read(encode(durable));
-        yes(!gate.allows(reread),"failed read cannot cancel opt-out");
-        gate.choiceSaved(true);
-        yes(gate.allows(durable),"explicit choice after failed read");
+        yes(!gate.allowsAutomatic(reread)&&gate.candidate(reread,raw)==null&&gate.candidate(reread,"новая фраза")==null,
+                "failed read cannot reactivate suggestions or retain a new phrase");
+        gate.personalSaved(false);
+        gate.automaticSaved(true);
+        yes(gate.allowsAutomatic(reread)&&!gate.allowsPersonal(reread)&&gate.candidate(reread,raw)==null,
+                "separate automatic choice cannot restore manual mode");
+        yes(reread.enabled&&CorrectionMemory.same(gate.disable(reread,true,null),off),
+                "persisted enabled flag still permits retrying manual opt-out");
+        gate.automaticSaved(true);
+        gate.personalSaved(true);
+        yes(gate.candidate(off,raw)==null&&gate.disable(off,true,null)==null,
+                "successful off keeps the next action on the explicit enable path");
+        yes(gate.candidate(off.toggle(true,true),raw)!=null,"confirmed manual opt-in restores suggestions");
         CorrectionMemory autoOff=gate.disable(durable,false,c.key);
-        yes(autoOff.enabled&&!autoOff.autoEnabled()&&autoOff.auto.apply(raw)==null&&!gate.allows(durable),
+        yes(autoOff.enabled&&!autoOff.autoEnabled()&&autoOff.auto.apply(raw)==null&&!gate.allowsAutomatic(durable),
                 "auto off preserves manual mode and pending rejection");
         gate.failed();
-        AutoRules.Change denied=gate.allows(reread)?reread.auto.apply(raw):null;
+        AutoRules.Change denied=gate.allowsAutomatic(reread)?reread.auto.apply(raw):null;
         yes(raw.equals(denied==null?raw:denied.after),"failed disable then successful reread keeps raw text");
-        gate.choiceSaved(false);
-        yes(!gate.allows(reread),"failed explicit choice does not release hold");
-        gate.choiceSaved(true);
-        yes(gate.allows(reread),"only confirmed user choice resumes automatic rules");
-        yes(gate.disable(autoOff,false,null)==null&&gate.allows(reread),"enable follows existing consent path");
+        gate.automaticSaved(false);
+        CorrectionMemory.Hit manual=gate.candidate(reread,raw);
+        yes(!gate.allowsAutomatic(reread)&&manual!=null&&"гранит".equals(reread.suggestion(manual.key))&&
+                gate.candidate(reread,"новая фраза")!=null,"only automatic corrections blocked after auto opt-out");
+        gate.automaticSaved(true);
+        yes(gate.allowsAutomatic(reread),"only confirmed user choice resumes automatic rules");
+        yes(gate.disable(autoOff,false,null)==null&&gate.allowsAutomatic(reread),"enable follows existing consent path");
+        gate.disable(reread,true,null);
+        gate.resetSaved();
+        yes(!gate.allowsPersonal(CorrectionMemory.empty())&&gate.candidate(durable,raw)!=null,
+                "profile reset clears the hold without enabling an empty profile");
         yes(m.reset(true).auto.size()==0,"delete all removes auto");
         System.out.println("AUTO_RULES_SOURCE_CHECKS_PASS");
     }

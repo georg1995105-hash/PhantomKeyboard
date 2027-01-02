@@ -21,19 +21,34 @@ final class CorrectionMemory {
 
     // Process-wide fail-closed gate, independent of the last readable snapshot.
     // A successful reread or an unrelated manual save is not fresh consent.
-    static final class AutomaticGate {
-        private boolean hold;
+    static final class ChoiceGate {
+        private boolean automaticHold,personalHold;
         // Suspend at the tap, before any storage access can fail or be cancelled.
         // The worker still compares the displayed snapshot under its file lock.
         CorrectionMemory disable(CorrectionMemory displayed,boolean personal,String rejectedKey){
             if(displayed==null||!(personal?displayed.enabled:displayed.autoEnabled()))return null;
-            hold=true;
+            automaticHold=true;
+            if(personal)personalHold=true;
             CorrectionMemory next=rejectedKey==null?displayed:displayed.rejectAuto(rejectedKey);
             return personal?next.toggle(false,true):next.toggleAuto(false,true);
         }
-        void failed(){hold=true;}
-        void choiceSaved(boolean saved){hold=!saved;}
-        boolean allows(CorrectionMemory memory){return !hold&&memory!=null&&memory.autoEnabled();}
+        void failed(){automaticHold=true;}
+        void automaticSaved(boolean saved){automaticHold=!saved;}
+        void personalSaved(boolean saved){if(saved)personalHold=false;}
+        void resetSaved(){automaticHold=personalHold=false;}
+        boolean allowsAutomatic(CorrectionMemory memory){return !automaticHold&&memory!=null&&memory.autoEnabled();}
+        boolean allowsPersonal(CorrectionMemory memory){return !personalHold&&memory!=null&&memory.enabled;}
+
+        // Both existing suggestions and new learning candidates must obey the
+        // live choice, even if a reread brought back an older enabled profile.
+        Hit candidate(CorrectionMemory memory,String exact){
+            if(!allowsPersonal(memory)||exact==null)return null;
+            Hit hit=memory.matchingTerm(exact);
+            if(hit!=null)return hit;
+            String key=phrase(exact);
+            if(key==null||memory.suggestion(key)!=null||(!exact.equals(key)&&!exact.equals(" "+key)))return null;
+            return new Hit(key,exact.length()-key.length());
+        }
     }
     static CorrectionMemory empty(){return new CorrectionMemory(false,Collections.emptyMap());}
     static boolean same(CorrectionMemory a,CorrectionMemory b){

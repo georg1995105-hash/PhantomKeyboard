@@ -128,11 +128,11 @@ public final class EditorProof extends Instrumentation {
 
     // Only the proof APK's synthetic profile. Block a real read of the base
     // file, then a real AtomicFile write while the base stays readable.
-    private void optOutProof(CorrectionStore.Async io,File root,CorrectionMemory saved,String raw,boolean failRead){
+    private void optOutProof(CorrectionStore.Async io,File root,CorrectionMemory saved,String raw,boolean failRead,boolean personal){
         File base=new File(root,CorrectionStore.NAME),backup=new File(root,CorrectionStore.NAME+".fixture");
         File blocked=failRead?base:new File(root,CorrectionStore.NAME+".new");
         File child=new File(blocked,"keep");
-        CorrectionMemory.AutomaticGate automatic=new CorrectionMemory.AutomaticGate();
+        CorrectionMemory.ChoiceGate choices=new CorrectionMemory.ChoiceGate();
         StringBuilder seen=new StringBuilder();
         if(failRead)must(base.renameTo(backup),"save synthetic profile");
         try{
@@ -140,12 +140,14 @@ public final class EditorProof extends Instrumentation {
             try{
                 must(child.mkdir(),"prevent orphan cleanup");
                 ui(()->{
-                    CorrectionMemory off=automatic.disable(saved,failRead,null);
-                    must(off!=null&&!off.autoEnabled()&&off.enabled!=failRead&&!automatic.allows(saved),
+                    CorrectionMemory off=choices.disable(saved,personal,null);
+                    must(off!=null&&!off.autoEnabled()&&off.enabled!=personal&&!choices.allowsAutomatic(saved)&&
+                            choices.allowsPersonal(saved)!=personal,
                             "disable before worker");
                     io.load(m->seen.append((failRead?m==null:CorrectionMemory.same(m,saved))?"P":"!"));
                     io.save(saved,off,m->{
-                        automatic.choiceSaved(m!=null);
+                        choices.automaticSaved(m!=null);
+                        if(personal)choices.personalSaved(m!=null);
                         seen.append(m==null?"X":"!");
                     });
                 });
@@ -158,11 +160,16 @@ public final class EditorProof extends Instrumentation {
             if(failRead)must(backup.renameTo(base),"restore synthetic profile");
         }
         ui(()->io.loadForFinal(4000,m->{
-            AutoRules.Change edit=automatic.allows(m)?m.auto.apply(raw):null;
-            seen.append(CorrectionMemory.same(m,saved)&&raw.equals(edit==null?raw:edit.after)?"R":"!");
+            AutoRules.Change edit=choices.allowsAutomatic(m)?m.auto.apply(raw):null;
+            CorrectionMemory.Hit pair=choices.candidate(m,raw);
+            CorrectionMemory.Hit phrase=choices.candidate(m,"новая фраза");
+            boolean correctManual=personal?pair==null&&phrase==null:
+                    pair!=null&&pair.offset==raw.indexOf("гранат")&&"гранит".equals(m.suggestion(pair.key))&&phrase!=null;
+            seen.append(CorrectionMemory.same(m,saved)&&raw.equals(edit==null?raw:edit.after)&&
+                    correctManual&&choices.disable(m,personal,null)!=null?"R":"!");
         }));
         await(()->seen.length()>=3,"reread after failed disable");
-        ui(()->must("PXR".contentEquals(seen),"opt-out recovery read="+failRead+" "+seen));
+        ui(()->must("PXR".contentEquals(seen),"opt-out recovery read="+failRead+" personal="+personal+" "+seen));
     }
 
     private void profileProof(ProofActivity p){
@@ -198,21 +205,23 @@ public final class EditorProof extends Instrumentation {
         AutoRules.Selection selected=AutoRules.select(raw,start,start+6);
         CorrectionMemory saved=empty.toggle(true,true).save("гранат","гранит",true).toggleAuto(true,true)
                 .learnAuto(selected,"гранит").learnAuto(selected,"гранит").learnAuto(selected,"гранит");
-        CorrectionMemory.AutomaticGate automatic=new CorrectionMemory.AutomaticGate();
-        must(automatic.allows(saved)&&saved.auto.apply(raw)!=null,"active rule before failed disable");
+        CorrectionMemory.ChoiceGate choices=new CorrectionMemory.ChoiceGate();
+        must(choices.allowsAutomatic(saved)&&saved.auto.apply(raw)!=null,"active rule before failed disable");
         ui(()->io[0].save(empty,saved,m->results.append(CorrectionMemory.same(m,saved)?"S":"!")));
         await(()->results.length()>=2,"save synthetic profile");
         File root=p.getApplicationContext().getNoBackupFilesDir();
-        optOutProof(io[0],root,saved,raw,true);
-        optOutProof(io[0],root,saved,raw,false);
+        for(boolean personal:new boolean[]{true,false}){
+            optOutProof(io[0],root,saved,raw,true,personal);
+            optOutProof(io[0],root,saved,raw,false,personal);
+        }
         ui(()->{
             io[0].save(empty,saved.toggle(false,true),m->{
-                if(m==null)automatic.failed();
+                if(m==null)choices.failed();
                 results.append(m==null?"C":"!");
             });
             io[0].reset(empty,m->results.append(m==null?"R":"!"));
             io[0].loadForFinal(4000,m->{
-                AutoRules.Change edit=automatic.allows(m)?m.auto.apply(raw):null;
+                AutoRules.Change edit=choices.allowsAutomatic(m)?m.auto.apply(raw):null;
                 results.append(CorrectionMemory.same(m,saved)&&edit==null?"L":"!");
             });
             io[0].reset(saved,m->results.append(CorrectionMemory.same(m,empty)?"D":"!"));
@@ -281,7 +290,7 @@ public final class EditorProof extends Instrumentation {
             recoveryProof(p);
             deadlineProof(p);
             profileProof(p);
-            result.putString("stream","\nRECOVERY_PROOF_PASS lost_preparation=1 lost_recording=1 exact_preview_rewrite=1 stale_result_rejected=1 async_profile=1 deadline_once=1 stale_save_rejected=1 stale_reset_rejected=1 lost_panel_owner=1 late_raw_once=1 late_sends=0 closed_menu=1 failed_disable_raw=1 lost_completion_after_release=1 failed_read_raw=1 failed_write_raw=1\nEDITOR_PROOF_PASS real_Android_field=1 actual_inserts=2 stable_anchors=1 exact_cursor=1 quick_preparation_cancel=1 actual_handler_timeout=1 resume_overdue=1 max_synthetic_owners=1 idle_restore=1 microphone_recording=not_tested ASR=synthetic\n");
+            result.putString("stream","\nRECOVERY_PROOF_PASS lost_preparation=1 lost_recording=1 exact_preview_rewrite=1 stale_result_rejected=1 async_profile=1 deadline_once=1 stale_save_rejected=1 stale_reset_rejected=1 lost_panel_owner=1 late_raw_once=1 late_sends=0 closed_menu=1 failed_disable_raw=1 lost_completion_after_release=1 failed_read_raw=1 failed_write_raw=1 personal_opt_out_no_candidate=1 auto_opt_out_manual_pair=1\nEDITOR_PROOF_PASS real_Android_field=1 actual_inserts=2 stable_anchors=1 exact_cursor=1 quick_preparation_cancel=1 actual_handler_timeout=1 resume_overdue=1 max_synthetic_owners=1 idle_restore=1 microphone_recording=not_tested ASR=synthetic\n");
             finish(Activity.RESULT_OK,result);
         }catch(Throwable ex){
             result.putString("stream","\nEDITOR_PROOF_FAIL "+ex.toString()+"\n");

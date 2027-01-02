@@ -44,7 +44,7 @@ final class VoiceCorrections {
         CorrectionMemory memory;
         long revision;
         boolean writing;
-        final CorrectionMemory.AutomaticGate automatic=new CorrectionMemory.AutomaticGate();
+        final CorrectionMemory.ChoiceGate choices=new CorrectionMemory.ChoiceGate();
         String rejectedAutoKey;
         Shared(CorrectionStore.Async s){
             store=s;
@@ -62,7 +62,7 @@ final class VoiceCorrections {
         return canonical;
     }
     private static boolean supported(){return android.os.Build.VERSION.SDK_INT>=34;}
-    private boolean enabled(){return !state.writing&&state.memory!=null&&state.memory.enabled;}
+    private boolean enabled(){return !state.writing&&state.choices.allowsPersonal(state.memory);}
     // Before any explicit action, check the durable profile. A stale menu/candidate
     // is invalidated even if another VoicePanel or process deleted/disabled state.memory.
 
@@ -153,7 +153,7 @@ final class VoiceCorrections {
             CorrectionScope.sameNow(shown)&&e==ime.getCurrentInputEditorInfo()&&ic==ime.getCurrentInputConnection();}
         catch(RuntimeException|LinkageError ex){return false;}
     }
-    private boolean automaticEnabled(){return supported()&&!state.writing&&state.automatic.allows(state.memory);}
+    private boolean automaticEnabled(){return supported()&&!state.writing&&state.choices.allowsAutomatic(state.memory);}
     AutoRules.Change automaticFinal(EditorInfo e,InputConnection ic,int anchor,String raw,String settled){
         if(!freshFinal||!automaticEnabled()||!numericReady(e,ic)||!CorrectionScope.allowed(e)||
                 raw==null||settled==null||anchor<0||anchor>Integer.MAX_VALUE-raw.length()||
@@ -367,16 +367,18 @@ final class VoiceCorrections {
     }
     private void enableAutomatic(String success){
         CorrectionMemory expected=state.memory;
-        if(expected==null||store==null){state.automatic.failed();closeAutomatic();notice.accept("Автоисправления не включены: профиль недоступен");return;}
+        if(expected==null||store==null){state.choices.failed();closeAutomatic();notice.accept("Автоисправления не включены: профиль недоступен");return;}
         CorrectionMemory next=expected;
         if(state.rejectedAutoKey!=null)next=next.rejectAuto(state.rejectedAutoKey);
-        saveChoice(next.toggleAuto(true,true),success);
+        saveChoice(next.toggleAuto(true,true),false,success);
     }
-    private void saveChoice(CorrectionMemory next,String success){
+    private void saveChoice(CorrectionMemory next,boolean personalOff,String success){
         persist(next,false,ok->{
-            state.automatic.choiceSaved(ok);
+            state.choices.automaticSaved(ok);
+            if(personalOff)state.choices.personalSaved(ok);
             if(ok)state.rejectedAutoKey=null;
-            report(ok?success:"Не удалось сохранить выбор. Автоисправления временно отключены.");
+            report(ok?success:personalOff?"Не удалось сохранить выбор. Личные и автоматические исправления временно отключены.":
+                    "Не удалось сохранить выбор. Автоисправления временно отключены.");
         });
     }
     /** Exact whole owned postimage checked first; then replace ONLY the changed open
@@ -420,7 +422,7 @@ final class VoiceCorrections {
             boolean verified=restored;
             Consumer<Boolean> rejected=durable->{
                 if(durable)state.rejectedAutoKey=null;
-                else state.automatic.failed();
+                else state.choices.failed();
                 if(!durable)report((verified?"Текст отменён. ":"Отмена текста не подтверждена. ")+
                         "Запрет не сохранён; автоисправления временно отключены.");
                 else report(verified?"Автоисправление отменено":"Текст изменился; отмена не подтверждена, правило отключено");
@@ -428,7 +430,7 @@ final class VoiceCorrections {
             if(next==expected)rejected.accept(true);
             else persist(next,false,rejected);
             return true;
-        }catch(RuntimeException|LinkageError ex){state.automatic.failed();closeAutomatic();notice.accept("Отмена не подтверждена; автоисправления временно отключены");return true;}
+        }catch(RuntimeException|LinkageError ex){state.choices.failed();closeAutomatic();notice.accept("Отмена не подтверждена; автоисправления временно отключены");return true;}
     }
 
     private void install(CorrectionMemory now){
@@ -450,11 +452,11 @@ final class VoiceCorrections {
         });
     }
     private void persist(CorrectionMemory next,boolean reset,Consumer<Boolean> done){
-        if(store==null||state.writing||next==null){state.automatic.failed();done.accept(false);return;}
+        if(store==null||state.writing||next==null){state.choices.failed();done.accept(false);return;}
         state.writing=true;
         Consumer<CorrectionMemory> saved=now->{
             state.writing=false;
-            if(now==null)state.automatic.failed();
+            if(now==null)state.choices.failed();
             state.memory=now;state.revision++;
             clearCandidate();closeAutomatic();
             done.accept(now!=null);
@@ -521,16 +523,11 @@ final class VoiceCorrections {
         // prerequisite, and the feature is default-off. Recheck durable opt-in.
         if(!freshFinal||!supported()||!enabled()||!CorrectionScope.allowed(e)||exact==null||anchor<0||
                 anchor>Integer.MAX_VALUE-exact.length()||!CorrectionScope.sameNow(shown))return false;
-        CorrectionMemory.Hit hit=state.memory.matchingTerm(exact);
-        String key; int offset;
-        if(hit!=null){key=hit.key;offset=hit.offset;}
-        else {
-            key=CorrectionMemory.phrase(exact);
-            if(key==null||state.memory.suggestion(key)!=null||(!exact.equals(key)&&!exact.equals(" "+key)))return false;
-            offset=exact.length()-key.length();
-        }
+        CorrectionMemory.Hit hit=state.choices.candidate(state.memory,exact);
+        if(hit==null)return false;
         // Keep only the exact short segment, never its longer enclosing transcript.
-        int contentAnchor=anchor+offset;
+        String key=hit.key;
+        int contentAnchor=anchor+hit.offset;
         Candidate c=new Candidate(e,ic,contentAnchor,key,SystemClock.elapsedRealtime(),state.revision);
         try{
             if(!c.same(ime.getCurrentInputEditorInfo(),ime.getCurrentInputConnection(),SystemClock.elapsedRealtime()))return false;
@@ -556,7 +553,7 @@ final class VoiceCorrections {
             c.same(route.editor.get(),route.connection.get(),SystemClock.elapsedRealtime());
     }
     boolean menuAllowed(){
-        try{return store!=null&&(supported()||state.memory==null||enabled()||state.memory.size()>0)&&CorrectionScope.allowed(ime.getCurrentInputEditorInfo());}
+        try{return store!=null&&(supported()||state.memory==null||state.memory.enabled||state.memory.size()>0)&&CorrectionScope.allowed(ime.getCurrentInputEditorInfo());}
         catch(RuntimeException|LinkageError ex){return false;}
     }
     void show(View tapped){
@@ -573,7 +570,9 @@ final class VoiceCorrections {
             PopupMenu p=new PopupMenu(ime,tapped);
             if(state.memory==null)p.getMenu().add(0,1,0,"Сбросить недоступные исправления");
             else{
-                if(supported()||enabled())p.getMenu().add(0,2,0,enabled()?"Выключить личные исправления":"Включить личные исправления");
+                // Use the stored setting for the button and its action. A failed
+                // opt-out pauses use but must still let the user retry disabling.
+                if(supported()||state.memory.enabled)p.getMenu().add(0,2,0,state.memory.enabled?"Выключить личные исправления":"Включить личные исправления");
                 if(supported())p.getMenu().add(0,8,1,state.memory.autoEnabled()?"Выключить автоисправления":"Включить автоисправления");
                 if(undo!=null&&undo.confirmed)p.getMenu().add(0,9,1,"Отменить автоисправление");
                 if(supported()&&enabled()&&current(route,candidate)){
@@ -593,10 +592,11 @@ final class VoiceCorrections {
                     if(!route.valid())return true;
                     // Do not refresh away an explicit opt-out. The route pins the
                     // displayed revision and save() checks it again on disk.
-                    CorrectionMemory off=state.automatic.disable(state.memory,id==2,state.rejectedAutoKey);
+                    CorrectionMemory off=state.choices.disable(state.memory,id==2,state.rejectedAutoKey);
                     if(off!=null){
                         menuRequest.close();closeAutomatic();
-                        saveChoice(off,id==2?"Личные исправления выключены":"Автоисправления выключены");
+                        if(id==2)clearCandidate();
+                        saveChoice(off,id==2,id==2?"Личные исправления выключены":"Автоисправления выключены");
                         return true;
                     }
                 }
@@ -606,14 +606,18 @@ final class VoiceCorrections {
                     if(id==1)confirm(route,"Удалить недоступный профиль?","Будут удалены только личные исправления. Другие данные клавиатуры не изменятся.","Удалить",()->{
                         if(!route.valid())return;
                         persist(CorrectionMemory.empty(),true,ok->{
-                            if(ok){state.automatic.choiceSaved(true);state.rejectedAutoKey=null;}
+                            if(ok){state.choices.resetSaved();state.rejectedAutoKey=null;}
                             report(ok?"Профиль исправлений удалён":"Не удалось удалить профиль");
                         });
                     });
                     else if(id==2&&state.memory!=null&&!state.memory.enabled){
                         confirm(route,"Личные исправления","Сохраняются только исправления, которые вы сами подтвердили. Подсказка по одному точному совпадению; замена только после подтверждения. Последняя фраза хранится до 90 с, пары — на устройстве. Аудио не сохраняется. Не сохраняйте пароли и личные данные.","Включить",true,()->{
-                            if(route.valid()&&state.memory!=null&&!state.memory.enabled)write(state.memory.toggle(true,true),"Личные исправления включены");
-                            else notice.accept("Не удалось включить личные исправления. Откройте меню снова.");
+                            if(route.valid()&&state.memory!=null&&!state.memory.enabled){
+                                persist(state.memory.toggle(true,true),false,ok->{
+                                    state.choices.personalSaved(ok);
+                                    report(ok?"Личные исправления включены":"Не удалось подтвердить сохранение");
+                                });
+                            }else notice.accept("Не удалось включить личные исправления. Откройте меню снова.");
                         });
                     } else if(id==8&&state.memory!=null&&!state.memory.autoEnabled()){
                         closeAutomatic();enableAutomatic("Автоисправления включены");
