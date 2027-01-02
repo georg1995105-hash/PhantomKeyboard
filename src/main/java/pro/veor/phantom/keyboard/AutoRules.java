@@ -64,7 +64,25 @@ final class AutoRules {
     private AutoRules(Map<String,Rule> v){rules=Collections.unmodifiableMap(new LinkedHashMap<>(v));}
     static AutoRules empty(){return new AutoRules(Collections.emptyMap());}
     int size(){return rules.size();}
-    boolean same(AutoRules other){return other!=null&&rules.equals(other.rules);}
+    // The profile writes these rules in insertion order. Order matters for a
+    // pending Undo, which records a position without copying a key or any text.
+    boolean same(AutoRules other){
+        return this==other||other!=null&&rules.equals(other.rules)&&
+                new ArrayList<>(rules.keySet()).equals(new ArrayList<>(other.rules.keySet()));
+    }
+    int blockedSlot(AutoRules next){
+        if(next==this)return -1;
+        int slot=0;
+        for(Map.Entry<String,Rule> entry:rules.entrySet()){
+            Rule changed=next.rules.get(entry.getKey());
+            if(entry.getValue().confirmations>0&&changed!=null&&changed.confirmations==0)return slot;
+            slot++;
+        }
+        return -1;
+    }
+    String keyAt(int slot){
+        return slot<0||slot>=size()?null:new ArrayList<>(rules.keySet()).get(slot);
+    }
     /** A pause alone is never confirmation; elapsed clock is rechecked after editor IPC. */
     static boolean finalNumeric(int expected,int start,int end,boolean composing){
         return expected>=0&&start==expected&&end==expected&&!composing;

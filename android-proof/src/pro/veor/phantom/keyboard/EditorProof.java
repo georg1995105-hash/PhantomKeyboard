@@ -178,10 +178,13 @@ public final class EditorProof extends Instrumentation {
     }
 
     private static CorrectionMemory fixture(String raw){
+        return learned(CorrectionMemory.empty().toggle(true,true).save("гранат","гранит",true)
+                .toggleAuto(true,true),raw);
+    }
+    private static CorrectionMemory learned(CorrectionMemory base,String raw){
         int start=raw.indexOf("гранат");
         AutoRules.Selection selected=AutoRules.select(raw,start,start+6);
-        return CorrectionMemory.empty().toggle(true,true).save("гранат","гранит",true).toggleAuto(true,true)
-                .learnAuto(selected,"гранит").learnAuto(selected,"гранит").learnAuto(selected,"гранит");
+        return base.learnAuto(selected,"гранит").learnAuto(selected,"гранит").learnAuto(selected,"гранит");
     }
 
     // Use a fresh gate. The original process, its memory and its rejected
@@ -216,6 +219,67 @@ public final class EditorProof extends Instrumentation {
         ui(()->must("HCDMPROSE".contentEquals(check),"persistent opt-out personal="+personal+" "+check));
     }
 
+    private static final String REJECTED="отправь гранат на схеме";
+    private void prepareFailedUndo(CorrectionStore.Async io,CorrectionMemory saved,String raw){
+        CorrectionMemory both=learned(saved,REJECTED);
+        AutoRules.Change change=both.auto.apply(REJECTED);
+        must(change!=null&&both.auto.apply(raw)!=null,"two active fixture rules");
+        CorrectionMemory rejected=both.rejectAuto(change.key);
+        StringBuilder check=new StringBuilder();
+        ui(()->{
+            io.save(saved,both,m->check.append(CorrectionMemory.same(m,both)?"S":"!"));
+            io.save(both,rejected,m->check.append(CorrectionMemory.same(m,rejected)&&
+                    new CorrectionMemory.ChoiceGate().allowsAutomatic(m)&&m.auto.apply(raw)!=null&&
+                    m.auto.apply(REJECTED)==null?"U":"!"));
+            io.reset(rejected,m->check.append(CorrectionMemory.same(m,CorrectionMemory.empty())?"D":"!"));
+            io.save(CorrectionMemory.empty(),both,m->check.append(CorrectionMemory.same(m,both)?"S":"!"));
+        });
+        await(()->check.length()==4,"successful Undo and new profile");
+        ui(()->must("SUDS".contentEquals(check),"ordinary Undo "+check));
+        File blocked=new File(getTargetContext().getNoBackupFilesDir(),CorrectionStore.NAME+".new");
+        File child=new File(blocked,"keep");
+        must(blocked.mkdir(),"prepare failed Undo");
+        try{
+            must(child.mkdir(),"keep failed Undo fixture");
+            ui(()->io.save(both,rejected,m->check.append(m==null?"X":"!")));
+            await(()->check.length()==5,"Undo write refusal");
+            ui(()->must(check.charAt(4)=='X',"Undo write must fail"));
+        }finally{
+            if(child.exists())must(child.delete(),"release Undo fixture");
+            must(blocked.delete(),"unblock Undo fixture");
+        }
+    }
+
+    private void verifyUndoRestart(){
+        CorrectionStore.Async io=new CorrectionStore.Async(getTargetContext());
+        String raw="отметь гранат на схеме";
+        CorrectionMemory both=learned(fixture(raw),REJECTED);
+        CorrectionMemory blocked=both.rejectAuto(both.auto.apply(REJECTED).key);
+        CorrectionMemory off=blocked.toggleAuto(false,true);
+        CorrectionMemory.ChoiceGate fresh=new CorrectionMemory.ChoiceGate();
+        AtomicReference<CorrectionMemory> recovered=new AtomicReference<>();
+        StringBuilder check=new StringBuilder();
+        ui(()->io.loadForFinal(4000,m->{
+            recovered.set(m);
+            check.append(CorrectionMemory.sameProfile(m,both)&&!fresh.allowsAutomatic(m)&&
+                    fresh.candidate(m,REJECTED)!=null&&fresh.candidate(m,"новая фраза")!=null?"H":"!");
+        }));
+        await(()->check.length()==1,"Undo after force-stop");
+        ui(()->{
+            must(check.charAt(0)=='H',"Undo must stay paused with manual suggestions");
+            CorrectionMemory current=recovered.get();
+            io.save(both,both.reset(true),m->check.append(m==null?"C":"!"));
+            io.save(current,current.toggleAuto(false,true),m->check.append(CorrectionMemory.same(m,off)?"D":"!"));
+            io.save(off,off.toggleAuto(true,true),m->check.append(CorrectionMemory.same(m,blocked)?"E":"!"));
+            io.loadForFinal(4000,m->check.append(CorrectionMemory.same(m,blocked)&&fresh.allowsAutomatic(m)&&
+                    m.auto.apply(REJECTED)==null&&m.auto.apply(raw)!=null&&
+                    "гранит".equals(m.suggestion("гранат"))?"R":"!"));
+            io.reset(blocked,m->check.append(CorrectionMemory.same(m,CorrectionMemory.empty())?"Y":"!"));
+        });
+        await(()->check.length()==6,"retry must keep just the rejected rule blocked");
+        ui(()->must("HCDERY".contentEquals(check),"Undo recovery "+check));
+    }
+
     private void restartProof(boolean personal){
         CorrectionStore.Async io=new CorrectionStore.Async(getTargetContext());
         String raw="отметь гранат на схеме";
@@ -223,12 +287,7 @@ public final class EditorProof extends Instrumentation {
         verifyPending(io,saved,raw,personal);
         if(personal){
             optOutProof(io,getTargetContext().getNoBackupFilesDir(),saved,raw,false,false,true);
-        }else{
-            StringBuilder done=new StringBuilder();
-            ui(()->io.reset(saved,m->done.append(CorrectionMemory.same(m,CorrectionMemory.empty())?"Y":"!")));
-            await(()->done.length()==1,"final cleanup");
-            ui(()->must("Y".contentEquals(done),"cleanup after restart"));
-        }
+        }else prepareFailedUndo(io,saved,raw);
     }
 
     private void profileProof(ProofActivity p){
@@ -300,8 +359,11 @@ public final class EditorProof extends Instrumentation {
         ProofActivity a=null;
         try{
             if(restart!=null){
-                must("personal".equals(restart)||"automatic".equals(restart),"unknown restart stage");
-                restartProof("personal".equals(restart));
+                if("undo".equals(restart))verifyUndoRestart();
+                else{
+                    must("personal".equals(restart)||"automatic".equals(restart),"unknown restart stage");
+                    restartProof("personal".equals(restart));
+                }
                 result.putString("stream","\nRESTART_PROOF_PASS mode="+restart+" stale_rejected=1 retry=1 pairs_preserved=1\n");
                 finish(Activity.RESULT_OK,result);return;
             }

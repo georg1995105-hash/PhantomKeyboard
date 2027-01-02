@@ -13,7 +13,8 @@ import java.util.function.Function;
 
 /** Private no-backup, compare-before-commit state. The existing lock also
  * records a pending opt-out independently of a failed AtomicFile read/write.
- * No transcripts, pairs or settings except the two suspension bits live there. */
+ * One byte holds two suspension flags and, for Undo, a bounded rule position.
+ * No transcripts, words, pairs or context hashes live in the lock. */
 final class CorrectionStore {
     static final String NAME="phantom-qa28-corrections-v1.bin";
     private static final Object LOCK=new Object();
@@ -106,8 +107,13 @@ final class CorrectionStore {
             }catch(IOException|RuntimeException ex){return null;}
         }
     }
+    // The high bit marks an Undo. Bits 2..6 identify one of the 32 ordered
+    // rules in the locked profile. The low two bits are the existing mode holds.
+    private static final int UNDO=0x80;
+    private static int undoSlot(int mask){return (mask&UNDO)==0?-1:(mask&0x7c)>>>2;}
     private static CorrectionMemory snapshot(CorrectionMemory raw,int mask){
-        return raw==null?null:raw.withPending(mask);
+        if(raw==null||undoSlot(mask)>=raw.auto.size())return null;
+        return raw.withPending(mask);
     }
     // A legacy or clean lock is empty. Unknown nonempty records suspend both
     // modes. Keep the same inode so all processes continue to share the lock.
@@ -117,6 +123,7 @@ final class CorrectionStore {
         if(size!=1)return CorrectionMemory.HOLD_BOTH;
         g.seek(0);
         int bits=g.readUnsignedByte();
+        if((bits&UNDO)!=0&&(bits&CorrectionMemory.HOLD_AUTO)!=0)return bits;
         return bits>=1&&bits<=CorrectionMemory.HOLD_BOTH?bits:CorrectionMemory.HOLD_BOTH;
     }
     private static void record(RandomAccessFile g,int bits)throws IOException{
@@ -145,16 +152,32 @@ final class CorrectionStore {
                 CorrectionMemory current=readLocked();
                 // Do not change another panel's newer choice or overwrite its pairs.
                 if(mask!=expected.pending||current!=null&&!CorrectionMemory.sameProfile(expected,current))return null;
+                int previous=mask;
+                int undo=undoSlot(mask);
+                if(undo>=0){
+                    // The process may have restarted. Retry the pending rejection
+                    // on any successful write, even on a manual-only edit or Off.
+                    String key=expected.auto.keyAt(undo);
+                    if(key==null)return null;
+                    memory=memory.rejectAuto(key);
+                }
                 boolean personalOff=expected.enabled&&!memory.enabled;
                 boolean autoOff=expected.autoEnabled()&&!memory.autoEnabled();
                 int pause=personalOff?CorrectionMemory.HOLD_BOTH:autoOff?CorrectionMemory.HOLD_AUTO:0;
+                int blocked=expected.auto.blockedSlot(memory.auto);
+                if(blocked>=0){
+                    if(blocked>=32||undo>=0&&blocked!=undo)return null;
+                    pause|=UNDO|(blocked<<2)|CorrectionMemory.HOLD_AUTO;
+                }
                 // Even if the profile is unreadable, persist the refusal alone.
                 // A failed or interrupted main write must leave this hold intact.
                 if((mask|pause)!=mask){mask|=pause;record(g,mask);}
                 if(current==null||!writeLocked(memory))return null;
                 // Only a verified change to this choice can release its hold.
                 // Saving an unrelated pair must not restore a refused mode.
-                int remaining=mask;
+                // A verified Undo commits the permanent block, not a change to
+                // the automatic setting. Only previous mode holds can remain.
+                int remaining=previous&CorrectionMemory.HOLD_BOTH;
                 if(expected.enabled!=memory.enabled)remaining&=~CorrectionMemory.HOLD_PERSONAL;
                 if(personalOff||expected.autoChoice!=memory.autoChoice)remaining&=~CorrectionMemory.HOLD_AUTO;
                 if(remaining!=mask)record(g,remaining);

@@ -407,16 +407,22 @@ final class VoiceCorrections {
             boolean restored=false;
             int cursor=u.owner.anchor+after.length(),suffix=original.length()-u.change.end;
             int afterEnd=after.length()-suffix;
-            if(numericStart==cursor&&numericEnd==cursor&&!numericComposing&&
-                    afterEnd>u.change.start&&u.change.end>u.change.start&&
-                    exactOwnedAtCursor(u.owner,ic,cursor,after)){
-                long fresh=SystemClock.elapsedRealtime();
-                if(fresh<u.deadline&&sameAutomatic(u.owner,e,ic,fresh)&&numericStart==cursor&&numericEnd==cursor&&!numericComposing){
-                    boolean sent=ic.replaceText(u.owner.anchor+u.change.start,u.owner.anchor+afterEnd,
-                            original.substring(u.change.start,u.change.end),suffix+1,null);
-                    restored=sent&&sameAutomatic(u.owner,e,ic,SystemClock.elapsedRealtime())&&
-                            exactOwnedAtCursor(u.owner,ic,u.owner.anchor+original.length(),original);
+            try{
+                if(numericStart==cursor&&numericEnd==cursor&&!numericComposing&&
+                        afterEnd>u.change.start&&u.change.end>u.change.start&&
+                        exactOwnedAtCursor(u.owner,ic,cursor,after)){
+                    long fresh=SystemClock.elapsedRealtime();
+                    if(fresh<u.deadline&&sameAutomatic(u.owner,e,ic,fresh)&&numericStart==cursor&&numericEnd==cursor&&!numericComposing){
+                        boolean sent=ic.replaceText(u.owner.anchor+u.change.start,u.owner.anchor+afterEnd,
+                                original.substring(u.change.start,u.change.end),suffix+1,null);
+                        restored=sent&&sameAutomatic(u.owner,e,ic,SystemClock.elapsedRealtime())&&
+                                exactOwnedAtCursor(u.owner,ic,u.owner.anchor+original.length(),original);
+                    }
                 }
+            }catch(RuntimeException|LinkageError editorFailure){
+                // Even an unavailable editor must not lose the confirmed rule
+                // rejection. Do not retry the edit or claim the text changed.
+                restored=false;
             }
             CorrectionMemory expected=state.memory,next=expected.rejectAuto(u.change.key);
             boolean verified=restored;

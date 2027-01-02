@@ -67,6 +67,19 @@ public final class AutoRulesChecks {
         CorrectionMemory conflict=m.learnAuto(s,"графит");
         yes(conflict.auto.apply(raw)==null&&conflict.learnAuto(s,"гранит").auto.apply(raw)==null,"conflict remains blocked");
         yes(m.rejectAuto(c.key).auto.apply(raw)==null,"undo blocks exact rule");
+        String neighbor="отправь гранат на схеме";
+        int pos=neighbor.indexOf("гранат");
+        AutoRules.Selection nearby=AutoRules.select(neighbor,pos,pos+6);
+        CorrectionMemory two=m.learnAuto(nearby,"гранит").learnAuto(nearby,"гранит").learnAuto(nearby,"гранит");
+        CorrectionMemory undone=two.rejectAuto(nearby.key);
+        yes(two.auto.apply(neighbor)!=null&&two.auto.blockedSlot(undone.auto)==1&&
+                two.auto.blockedSlot(two.rejectAuto(c.key).auto)==0&&two.auto.blockedSlot(two.auto)==-1,
+                "Undo selects one rule without switching the overall mode");
+        CorrectionMemory roundTrip=CorrectionMemory.read(encode(two));
+        yes(CorrectionMemory.same(two,roundTrip)&&nearby.key.equals(roundTrip.auto.keyAt(1))&&
+                roundTrip.auto.keyAt(-1)==null&&roundTrip.auto.keyAt(2)==null&&
+                CorrectionMemory.same(undone,roundTrip.rejectAuto(roundTrip.auto.keyAt(1)))&&
+                undone.auto.apply(neighbor)==null&&undone.auto.apply(raw)!=null,"only the rejected rule stays blocked");
         yes(CorrectionMemory.same(m,CorrectionMemory.read(encode(m))),"v2 exact roundtrip");
         yes(!new String(encode(m),java.nio.charset.StandardCharsets.UTF_8).contains("отметь"),"raw context not persisted");
         yes(!m.toggleAuto(false,true).autoEnabled(),"explicit off");

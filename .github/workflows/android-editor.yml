@@ -81,7 +81,7 @@ jobs:
           grep -F 'INSTRUMENTATION_CODE: -1' "$out/result.txt"
           # Same installation and data. A new process must honour each failed
           # choice without relying on the previous process's in-memory gate.
-          for mode in personal automatic; do
+          for mode in personal automatic undo; do
             timeout 10 adb shell am force-stop pro.veor.phantom.keyboard.proof
             timeout 45 adb shell am instrument -w -r -e restart "$mode" pro.veor.phantom.keyboard.proof/pro.veor.phantom.keyboard.EditorProof | tee "$out/restart-$mode.txt"
             grep -F "RESTART_PROOF_PASS mode=$mode stale_rejected=1 retry=1 pairs_preserved=1" "$out/restart-$mode.txt"
