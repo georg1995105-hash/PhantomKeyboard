@@ -15,6 +15,7 @@ import java.util.function.Consumer;
  * is performed here. The underlying implementation remains owner-thread only.
  */
 public final class ContextualCorrections {
+    public static final long PROFILE_BUDGET_MS=100;
     private final VoiceCorrections delegate;
 
     public ContextualCorrections(InputMethodService ime,Handler main,

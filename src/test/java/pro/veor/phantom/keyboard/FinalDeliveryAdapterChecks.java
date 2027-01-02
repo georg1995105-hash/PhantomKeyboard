@@ -138,6 +138,25 @@ public final class FinalDeliveryAdapterChecks {
         delayed.route=false;
         must(a.complete(stale,"чужое поле","","")==Finalization.Outcome.STALE_EDITOR&&delayed.commits==0,"route invalidated before commit");
         must(a.backendReleased(stale)&&a.canStart(),"stale editor cleanup idempotent");
+        Clock edge=new Clock();
+        FinalDeliveryAdapter finalizer=new FinalDeliveryAdapter(edge,new Events());
+        Doc last=new Doc("");
+        long near=finalizer.startBinding(bind(last));
+        must(finalizer.recording(near)&&finalizer.stop(near,30000)&&
+                finalizer.hasTimeFor(near,ContextualCorrections.PROFILE_BUDGET_MS),"optional profile fits early");
+        edge.advance(29990);
+        must(!finalizer.hasTimeFor(near,ContextualCorrections.PROFILE_BUDGET_MS)&&
+                finalizer.complete(near,"вовремя","","")==Finalization.Outcome.DELIVERED&&
+                last.text("вовремя")&&last.commits==1,"use raw result before deadline without waiting");
+        must(finalizer.backendReleased(near)&&finalizer.complete(near,"дубликат","","")==Finalization.Outcome.NONE&&
+                last.commits==1,"no replay at deadline");
+        Doc expired=new Doc("");
+        long over=finalizer.startBinding(bind(expired));
+        must(finalizer.recording(over)&&finalizer.stop(over,30000),"expiration case");
+        edge.now=59990; // result reached the owner before the delayed watchdog callback
+        must(!finalizer.hasTimeFor(over,ContextualCorrections.PROFILE_BUDGET_MS)&&
+                finalizer.complete(over,"опоздал","","")==Finalization.Outcome.TIMED_OUT&&
+                expired.commits==0&&finalizer.backendReleased(over),"never write after absolute deadline");
         System.out.println("FINAL_DELIVERY_ADAPTER_CHECKS_PASS "+checks);
     }
 }

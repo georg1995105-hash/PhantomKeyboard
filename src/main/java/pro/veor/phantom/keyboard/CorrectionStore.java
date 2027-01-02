@@ -45,6 +45,16 @@ final class CorrectionStore {
         }
         void load(Consumer<CorrectionMemory> done){submit(CorrectionStore::load,done);}
 
+        // A dismissed menu or a newer user action invalidates older reads.
+        static final class MenuRequest {
+            private long sequence;
+            void read(Async worker,Consumer<CorrectionMemory> done){
+                long id=++sequence;
+                worker.load(now->{if(id==sequence)done.accept(now);});
+            }
+            void close(){sequence++;}
+        }
+
         // Both the deadline and the worker acknowledgement run on the owner.
         // Drop the continuation on timeout so a late read cannot retain or rerun it.
         private final class Pending implements Runnable {

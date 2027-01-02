@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.os.Looper;
 import android.text.TextWatcher;
+import android.view.inputmethod.InputConnectionWrapper;
 import android.text.Editable;
 import java.io.File;
 import java.util.concurrent.CountDownLatch;
@@ -67,8 +68,42 @@ public final class EditorProof extends Instrumentation {
                     p.delivery.complete(lost[1],"лишнее","","")==Finalization.Outcome.NONE,"late owner ignored");
         });
         await(p::idle,"recovered final idle");
-        ui(()->must(p.exactFinal()&&p.deliveries==3&&p.maxOwners==1&&writes[0]==1&&
+        ui(()->must(p.exactFinal()&&p.deliveries==3&&p.maxOwners==1&&p.interruptions==2&&writes[0]==1&&
                 writes[1]==ProofActivity.LEFT.length()+p.settled.length(),"rewrite open preview exactly once"));
+    }
+
+    private void deadlineProof(ProofActivity p){
+        ui(()->{
+            p.seed();
+            int[] sends={0};
+            p.connection=new InputConnectionWrapper(p.connection,false){
+                @Override public boolean performEditorAction(int actionCode){sends[0]++;return false;}
+            };
+            // Inject only the monotonic clock. Writes still use the real field.
+            long[] now={0};
+            FinalDeliveryAdapter clocked=new FinalDeliveryAdapter(new FinalDeliveryAdapter.Scheduler(){
+                @Override public void checkOwner(){must(Looper.myLooper()==Looper.getMainLooper(),"owner");}
+                @Override public long now(){return now[0];}
+                @Override public boolean post(Runnable action,long delay){return true;}
+                @Override public void remove(Runnable action){}
+            },new FinalDeliveryAdapter.Hooks(){
+                @Override public void stopAndFinish(long id){}
+                @Override public void cancelAndDrain(long id){}
+                @Override public void state(long id,Finalization.Phase phase,Finalization.Outcome o,Finalization.Stage stage){}
+            });
+            long near=clocked.start(p.route,p.field.getSelectionStart());
+            must(clocked.recording(near)&&clocked.stop(near,30000),"late start");
+            now[0]=29990;
+            must(!clocked.hasTimeFor(near,ContextualCorrections.PROFILE_BUDGET_MS)&&
+                    clocked.complete(near,ProofActivity.WORDS,"","")==Finalization.Outcome.DELIVERED&&
+                    clocked.backendReleased(near)&&p.exactFinal(),"late raw result entered once");
+            long expired=clocked.start(p.route,p.field.getSelectionStart());
+            must(clocked.recording(expired)&&clocked.stop(expired,30000),"expired start");
+            now[0]=59990;
+            must(!clocked.hasTimeFor(expired,ContextualCorrections.PROFILE_BUDGET_MS)&&
+                    clocked.complete(expired,"поздно","","")==Finalization.Outcome.TIMED_OUT&&
+                    clocked.backendReleased(expired)&&p.exactFinal()&&sends[0]==0,"no late write or send");
+        });
     }
 
     private void profileProof(ProofActivity p){
@@ -92,16 +127,31 @@ public final class EditorProof extends Instrumentation {
             ui(()->{
                 io[0]=new CorrectionStore.Async(scoped);
                 io[0].loadForFinal(60,m->{calls[0]++;results.append(m==null?"T":"!");});
+                CorrectionStore.Async.MenuRequest menu=new CorrectionStore.Async.MenuRequest();
+                menu.read(io[0],m->results.append("!"));
+                menu.close();
             });
             await(()->entered.getCount()==0&&calls[0]==1,"nonblocking profile timeout");
         }finally{gate.countDown();}
         CorrectionMemory empty=CorrectionMemory.empty();
-        CorrectionMemory saved=empty.toggle(true,true).save("гранат","гранит",true);
+        String raw="отметь гранат на схеме";
+        int start=raw.indexOf("гранат");
+        AutoRules.Selection selected=AutoRules.select(raw,start,start+6);
+        CorrectionMemory saved=empty.toggle(true,true).save("гранат","гранит",true).toggleAuto(true,true)
+                .learnAuto(selected,"гранит").learnAuto(selected,"гранит").learnAuto(selected,"гранит");
+        CorrectionMemory.AutomaticGate automatic=new CorrectionMemory.AutomaticGate();
+        must(automatic.allows(saved)&&saved.auto.apply(raw)!=null,"active rule before failed disable");
         ui(()->{
             io[0].save(empty,saved,m->results.append(CorrectionMemory.same(m,saved)?"S":"!"));
-            io[0].save(empty,empty,m->results.append(m==null?"C":"!"));
+            io[0].save(empty,saved.toggle(false,true),m->{
+                if(m==null)automatic.failed();
+                results.append(m==null?"C":"!");
+            });
             io[0].reset(empty,m->results.append(m==null?"R":"!"));
-            io[0].loadForFinal(4000,m->results.append(CorrectionMemory.same(m,saved)?"L":"!"));
+            io[0].loadForFinal(4000,m->{
+                AutoRules.Change edit=automatic.allows(m)?m.auto.apply(raw):null;
+                results.append(CorrectionMemory.same(m,saved)&&edit==null?"L":"!");
+            });
             io[0].reset(saved,m->results.append(CorrectionMemory.same(m,empty)?"D":"!"));
             io[0].load(m->results.append(CorrectionMemory.same(m,empty)?"E":"!"));
         });
@@ -165,8 +215,9 @@ public final class EditorProof extends Instrumentation {
             await(p::idle,"resume deadline release");
             ui(()->must(p.exactEmpty()&&p.cancels==3&&p.maxOwners==1,"overdue watchdog removed exactly once"));
             recoveryProof(p);
+            deadlineProof(p);
             profileProof(p);
-            result.putString("stream","\nRECOVERY_PROOF_PASS lost_preparation=1 lost_recording=1 exact_preview_rewrite=1 stale_result_rejected=1 async_profile=1 deadline_once=1 stale_save_rejected=1 stale_reset_rejected=1\nEDITOR_PROOF_PASS real_Android_field=1 actual_inserts=2 stable_anchors=1 exact_cursor=1 quick_preparation_cancel=1 actual_handler_timeout=1 resume_overdue=1 max_synthetic_owners=1 idle_restore=1 microphone_recording=not_tested ASR=synthetic\n");
+            result.putString("stream","\nRECOVERY_PROOF_PASS lost_preparation=1 lost_recording=1 exact_preview_rewrite=1 stale_result_rejected=1 async_profile=1 deadline_once=1 stale_save_rejected=1 stale_reset_rejected=1 lost_panel_owner=1 late_raw_once=1 late_sends=0 closed_menu=1 failed_disable_raw=1\nEDITOR_PROOF_PASS real_Android_field=1 actual_inserts=2 stable_anchors=1 exact_cursor=1 quick_preparation_cancel=1 actual_handler_timeout=1 resume_overdue=1 max_synthetic_owners=1 idle_restore=1 microphone_recording=not_tested ASR=synthetic\n");
             finish(Activity.RESULT_OK,result);
         }catch(Throwable ex){
             result.putString("stream","\nEDITOR_PROOF_FAIL "+ex.toString()+"\n");

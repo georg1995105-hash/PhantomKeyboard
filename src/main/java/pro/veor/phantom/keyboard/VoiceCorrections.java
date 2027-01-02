@@ -43,7 +43,8 @@ final class VoiceCorrections {
         final CorrectionStore.Async store;
         CorrectionMemory memory;
         long revision;
-        boolean writing,autoPersistenceHold;
+        boolean writing;
+        final CorrectionMemory.AutomaticGate automatic=new CorrectionMemory.AutomaticGate();
         String rejectedAutoKey;
         Shared(CorrectionStore.Async s){
             store=s;
@@ -152,7 +153,7 @@ final class VoiceCorrections {
             CorrectionScope.sameNow(shown)&&e==ime.getCurrentInputEditorInfo()&&ic==ime.getCurrentInputConnection();}
         catch(RuntimeException|LinkageError ex){return false;}
     }
-    private boolean automaticEnabled(){return supported()&&!state.writing&&state.memory!=null&&state.memory.autoEnabled()&&!state.autoPersistenceHold;}
+    private boolean automaticEnabled(){return supported()&&!state.writing&&state.automatic.allows(state.memory);}
     AutoRules.Change automaticFinal(EditorInfo e,InputConnection ic,int anchor,String raw,String settled){
         if(!freshFinal||!automaticEnabled()||!numericReady(e,ic)||!CorrectionScope.allowed(e)||
                 raw==null||settled==null||anchor<0||anchor>Integer.MAX_VALUE-raw.length()||
@@ -356,7 +357,7 @@ final class VoiceCorrections {
                 !sameAutomatic(l.owner,e,ic,fresh)||!CorrectionScope.sameNow(idle)){learning=null;return;}
         learning=null;CorrectionMemory expected=state.memory,next=expected.learnAuto(l.selected,l.typed);
         if(next==expected)return;
-        persist(next,false,ok->{if(!ok)state.autoPersistenceHold=true;});
+        persist(next,false,ok->{});
     }
     boolean hasAutomaticAction(){return undo!=null||autoConsent!=null;}
     String automaticActionLabel(){
@@ -366,12 +367,12 @@ final class VoiceCorrections {
     }
     private void setAutoChoice(boolean on,String success){
         CorrectionMemory expected=state.memory;
-        if(expected==null||store==null){state.autoPersistenceHold=true;closeAutomatic();notice.accept("Автоисправления не включены: профиль недоступен");return;}
+        if(expected==null||store==null){state.automatic.failed();closeAutomatic();notice.accept("Автоисправления не включены: профиль недоступен");return;}
         CorrectionMemory next=expected;
         if(state.rejectedAutoKey!=null)next=next.rejectAuto(state.rejectedAutoKey);
         next=next.toggleAuto(on,true);
         persist(next,false,ok->{
-            state.autoPersistenceHold=!ok;
+            state.automatic.choiceSaved(ok);
             if(ok)state.rejectedAutoKey=null;
             report(ok?success:"Не удалось сохранить выбор. Автоисправления временно отключены.");
         });
@@ -417,7 +418,7 @@ final class VoiceCorrections {
             boolean verified=restored;
             Consumer<Boolean> rejected=durable->{
                 if(durable)state.rejectedAutoKey=null;
-                else state.autoPersistenceHold=true;
+                else state.automatic.failed();
                 if(!durable)report((verified?"Текст отменён. ":"Отмена текста не подтверждена. ")+
                         "Запрет не сохранён; автоисправления временно отключены.");
                 else report(verified?"Автоисправление отменено":"Текст изменился; отмена не подтверждена, правило отключено");
@@ -425,7 +426,7 @@ final class VoiceCorrections {
             if(next==expected)rejected.accept(true);
             else persist(next,false,rejected);
             return true;
-        }catch(RuntimeException|LinkageError ex){state.autoPersistenceHold=true;closeAutomatic();notice.accept("Отмена не подтверждена; автоисправления временно отключены");return true;}
+        }catch(RuntimeException|LinkageError ex){state.automatic.failed();closeAutomatic();notice.accept("Отмена не подтверждена; автоисправления временно отключены");return true;}
     }
 
     private void install(CorrectionMemory now){
@@ -437,19 +438,21 @@ final class VoiceCorrections {
     private void report(String message){
         if(CorrectionScope.sameNow(shown)&&CorrectionScope.sameNow(idle))notice.accept(message);
     }
+    private final CorrectionStore.Async.MenuRequest menuRequest=new CorrectionStore.Async.MenuRequest();
     private void refresh(Runnable action){
         if(store==null)return;
-        store.load(now->{
+        menuRequest.read(store,now->{
             if(state.writing){close();return;} // A later CAS is already in flight.
             try{install(now);action.run();}
             catch(RuntimeException|LinkageError ex){close();report("Не удалось открыть личные исправления");}
         });
     }
     private void persist(CorrectionMemory next,boolean reset,Consumer<Boolean> done){
-        if(store==null||state.writing||next==null){done.accept(false);return;}
+        if(store==null||state.writing||next==null){state.automatic.failed();done.accept(false);return;}
         state.writing=true;
         Consumer<CorrectionMemory> saved=now->{
             state.writing=false;
+            if(now==null)state.automatic.failed();
             state.memory=now;state.revision++;
             clearCandidate();closeAutomatic();
             done.accept(now!=null);
@@ -461,10 +464,9 @@ final class VoiceCorrections {
 
     // One read for one ordinary Stop. A slow or unavailable profile cannot
     // postpone delivery indefinitely, replay a callback, or enable stale rules.
-    private static final long PROFILE_BUDGET_MS=100;
     void withFreshProfile(Runnable action){
         if(!supported()||store==null){action.run();return;}
-        store.loadForFinal(PROFILE_BUDGET_MS,now->{
+        store.loadForFinal(ContextualCorrections.PROFILE_BUDGET_MS,now->{
             boolean previous=freshFinal;
             freshFinal=false;
             try{
@@ -546,7 +548,7 @@ final class VoiceCorrections {
         if(confirm!=null){PopupWindow x=confirm;confirm=null;try{x.dismiss();}catch(RuntimeException ignored){}}
         if(menu!=null){PopupMenu x=menu;menu=null;try{x.dismiss();}catch(RuntimeException ignored){}}
     }
-    void close(){clearCandidate();closeAutomatic();}
+    void close(){menuRequest.close();clearCandidate();closeAutomatic();}
     private boolean current(Route route,Candidate c){
         return route.valid()&&enabled()&&c!=null&&candidate==c&&c.revision==state.revision&&
             c.same(route.editor.get(),route.connection.get(),SystemClock.elapsedRealtime());
@@ -591,7 +593,7 @@ final class VoiceCorrections {
                     if(id==1)confirm(route,"Удалить недоступный профиль?","Будут удалены только личные исправления. Другие данные клавиатуры не изменятся.","Удалить",()->{
                         if(!route.valid())return;
                         persist(CorrectionMemory.empty(),true,ok->{
-                            if(ok){state.autoPersistenceHold=false;state.rejectedAutoKey=null;}
+                            if(ok){state.automatic.choiceSaved(true);state.rejectedAutoKey=null;}
                             report(ok?"Профиль исправлений удалён":"Не удалось удалить профиль");
                         });
                     });

@@ -23,7 +23,8 @@ public final class ProofActivity extends Activity {
     FinalDeliveryAdapter delivery;
     Object token;
     InputConnection connection;
-    long id,owner;
+    long id,owner,panelSession;
+    int interruptions;
     int maxOwners,owners,recordings,stops,cancels,deliveries;
     boolean stall;
     String preview="",settled="";
@@ -48,6 +49,9 @@ public final class ProofActivity extends Activity {
         delivery=new FinalDeliveryAdapter(handler,new FinalDeliveryAdapter.Hooks(){
             @Override public void stopAndFinish(long generation){ finishBackend(generation); }
             @Override public void cancelAndDrain(long generation){ cancelBackend(generation); }
+            @Override public void interrupted(long generation){
+                if(panelSession==generation){panelSession=0;interruptions++;}
+            }
             @Override public void state(long generation,Finalization.Phase p,Finalization.Outcome o,Finalization.Stage stage){
                 render(p,o);
             }
@@ -69,10 +73,11 @@ public final class ProofActivity extends Activity {
         if(connection==null)throw new AssertionError("Framework input connection unavailable");
     }
     void begin() {
+        if(panelSession!=0)return;
         long next=delivery.start(route,field.getSelectionStart());
         if(next==0)return;
         if(owner!=0||owners!=0)throw new AssertionError("Duplicate backend owner");
-        id=owner=next;owners++;maxOwners=Math.max(owners,maxOwners);
+        panelSession=id=owner=next;owners++;maxOwners=Math.max(owners,maxOwners);
         pending=()->{
             pending=null;
             if(owner==next&&delivery.recording(next))recordings++;
@@ -91,6 +96,7 @@ public final class ProofActivity extends Activity {
             if(delivery.complete(generation,WORDS,preview,settled)==Finalization.Outcome.DELIVERED)deliveries++;
             if(delivery.complete(generation,"duplicate","","")!=Finalization.Outcome.NONE)
                 throw new AssertionError("Duplicate completion accepted");
+            if(panelSession==generation)panelSession=0;
         };
         handler.postDelayed(pending,30);
     }
@@ -100,7 +106,10 @@ public final class ProofActivity extends Activity {
         if(pending!=null){handler.removeCallbacks(pending);pending=null;}
         // This backend deliberately owns no hardware or native engine. Its
         // actual posted work is cancelled before acknowledging lease release.
-        handler.postDelayed(()->release(generation),35);
+        handler.postDelayed(()->{
+            release(generation);
+            if(panelSession==generation)panelSession=0;
+        },35);
     }
     void endUnexpectedly(){
         if(pending!=null){handler.removeCallbacks(pending);pending=null;}
@@ -120,7 +129,7 @@ public final class ProofActivity extends Activity {
         status.setText(phase.name()+" "+outcome.name());
     }
     boolean idle() {
-        return delivery.canStart()&&owner==0&&owners==0&&
+        return delivery.canStart()&&owner==0&&owners==0&&panelSession==0&&
                 mic.getVisibility()==View.VISIBLE&&stop.getVisibility()==View.GONE&&cancel.getVisibility()==View.GONE;
     }
     boolean exactEmpty(){return field.getText().toString().equals(LEFT+RIGHT)&&field.getSelectionStart()==LEFT.length()&&field.getSelectionEnd()==LEFT.length();}

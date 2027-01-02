@@ -22,6 +22,8 @@ public final class FinalDeliveryAdapter {
         void stopAndFinish(long generation);
         /** Request cancellation/drain; do NOT release in-flight native resources. */
         void cancelAndDrain(long generation);
+        /** Both owners ended before Stop and no terminal callback arrived. */
+        default void interrupted(long generation){}
         /** Render the phase/outcome. Duplicate progress never causes repeated redraw. */
         void state(long generation,Finalization.Phase phase,Finalization.Outcome outcome,
                    Finalization.Stage terminalStage);
@@ -127,6 +129,13 @@ public final class FinalDeliveryAdapter {
         return false;
     }
 
+    /** Optional work must fit within the existing deadline, never extend it. */
+    public boolean hasTimeFor(long id,long budgetMillis) {
+        clock.checkOwner();
+        return budgetMillis>0&&matches(id)&&gate.phase()==Finalization.Phase.FINALIZING&&
+                deadline-clock.now()>budgetMillis;
+    }
+
     /** Recheck the same absolute deadline when the UI resumes or becomes visible. */
     public boolean checkDeadline(long id) {
         clock.checkOwner();
@@ -179,8 +188,14 @@ public final class FinalDeliveryAdapter {
     /** Only after both capture and serial decoder ownership have really ended. */
     public boolean backendReleased(long id) {
         clock.checkOwner();
-        if(!matches(id)||!gate.backendReleased(id))return false;
-        reconcile(id);return true;
+        if(!matches(id))return false;
+        boolean interrupted=gate.phase()==Finalization.Phase.PREPARING||gate.phase()==Finalization.Phase.RECORDING;
+        if(!gate.backendReleased(id))return false;
+        reconcile(id);
+        if(interrupted&&id==active&&gate.canStart()){
+            try{hooks.interrupted(id);}catch(RuntimeException ignored){}
+        }
+        return true;
     }
 
     private void reconcile(long id) {

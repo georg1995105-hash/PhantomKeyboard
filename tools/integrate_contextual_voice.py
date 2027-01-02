@@ -76,8 +76,8 @@ def integrate(panel,speech):
     # watchdog. No optional I/O on diagnostic, empty, failed or Send paths.
     p=replace_once(p,"            try { posted=main.post(() -> completed(output,retry)); }\n",
         """            try { posted=main.post(()->{
-                if(deliveryId!=0&&deliveryOwner==this&&take.stop.get()==1&&
-                        finalDelivery.phase()==Finalization.Phase.FINALIZING&&
+                if(deliveryId!=0&&deliveryOwner==Session.this&&take.stop.get()==1&&
+                        finalDelivery.hasTimeFor(deliveryId,ContextualCorrections.PROFILE_BUDGET_MS)&&
                         !lost&&!failed&&!cancelled&&!sendRequested&&!output.isEmpty()){
                     corrections.withFreshProfile(()->completed(output,retry));
                 }else completed(output,retry);

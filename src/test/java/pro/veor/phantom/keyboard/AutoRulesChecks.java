@@ -70,6 +70,17 @@ public final class AutoRulesChecks {
         yes(CorrectionMemory.same(m,CorrectionMemory.read(encode(m))),"v2 exact roundtrip");
         yes(!new String(encode(m),java.nio.charset.StandardCharsets.UTF_8).contains("отметь"),"raw context not persisted");
         yes(!m.toggleAuto(false,true).autoEnabled(),"explicit off");
+        CorrectionMemory durable=m.toggle(true,true);
+        CorrectionMemory.AutomaticGate gate=new CorrectionMemory.AutomaticGate();
+        yes(gate.allows(durable)&&durable.auto.apply(raw)!=null,"active rule before failed disable");
+        gate.failed();
+        CorrectionMemory reread=CorrectionMemory.read(encode(durable));
+        AutoRules.Change denied=gate.allows(reread)?reread.auto.apply(raw):null;
+        yes(raw.equals(denied==null?raw:denied.after),"failed disable then successful reread keeps raw text");
+        gate.choiceSaved(false);
+        yes(!gate.allows(reread),"failed explicit choice does not release hold");
+        gate.choiceSaved(true);
+        yes(gate.allows(reread),"only confirmed user choice resumes automatic rules");
         yes(m.reset(true).auto.size()==0,"delete all removes auto");
         System.out.println("AUTO_RULES_SOURCE_CHECKS_PASS");
     }

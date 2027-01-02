@@ -18,6 +18,15 @@ final class CorrectionMemory {
         this.autoChoice=autoChoice;this.auto=auto;
     }
     boolean autoEnabled(){return autoChoice==AUTO_ON;}
+
+    // Process-wide fail-closed gate, independent of the last readable snapshot.
+    // A successful reread or an unrelated manual save is not fresh consent.
+    static final class AutomaticGate {
+        private boolean hold;
+        void failed(){hold=true;}
+        void choiceSaved(boolean saved){hold=!saved;}
+        boolean allows(CorrectionMemory memory){return !hold&&memory!=null&&memory.autoEnabled();}
+    }
     static CorrectionMemory empty(){return new CorrectionMemory(false,Collections.emptyMap());}
     static boolean same(CorrectionMemory a,CorrectionMemory b){
         return a==b||(a!=null&&b!=null&&a.enabled==b.enabled&&a.pairs.equals(b.pairs)&&a.autoChoice==b.autoChoice&&a.auto.same(b.auto));
