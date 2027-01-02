@@ -73,14 +73,23 @@ public final class AutoRulesChecks {
         CorrectionMemory durable=m.toggle(true,true);
         CorrectionMemory.AutomaticGate gate=new CorrectionMemory.AutomaticGate();
         yes(gate.allows(durable)&&durable.auto.apply(raw)!=null,"active rule before failed disable");
-        gate.failed();
+        CorrectionMemory off=gate.disable(durable,true,null);
+        yes(!off.enabled&&!off.autoEnabled()&&!gate.allows(durable),"manual off takes effect before storage");
         CorrectionMemory reread=CorrectionMemory.read(encode(durable));
+        yes(!gate.allows(reread),"failed read cannot cancel opt-out");
+        gate.choiceSaved(true);
+        yes(gate.allows(durable),"explicit choice after failed read");
+        CorrectionMemory autoOff=gate.disable(durable,false,c.key);
+        yes(autoOff.enabled&&!autoOff.autoEnabled()&&autoOff.auto.apply(raw)==null&&!gate.allows(durable),
+                "auto off preserves manual mode and pending rejection");
+        gate.failed();
         AutoRules.Change denied=gate.allows(reread)?reread.auto.apply(raw):null;
         yes(raw.equals(denied==null?raw:denied.after),"failed disable then successful reread keeps raw text");
         gate.choiceSaved(false);
         yes(!gate.allows(reread),"failed explicit choice does not release hold");
         gate.choiceSaved(true);
         yes(gate.allows(reread),"only confirmed user choice resumes automatic rules");
+        yes(gate.disable(autoOff,false,null)==null&&gate.allows(reread),"enable follows existing consent path");
         yes(m.reset(true).auto.size()==0,"delete all removes auto");
         System.out.println("AUTO_RULES_SOURCE_CHECKS_PASS");
     }

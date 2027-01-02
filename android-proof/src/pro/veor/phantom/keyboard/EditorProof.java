@@ -126,6 +126,45 @@ public final class EditorProof extends Instrumentation {
         });
     }
 
+    // Only the proof APK's synthetic profile. Block a real read of the base
+    // file, then a real AtomicFile write while the base stays readable.
+    private void optOutProof(CorrectionStore.Async io,File root,CorrectionMemory saved,String raw,boolean failRead){
+        File base=new File(root,CorrectionStore.NAME),backup=new File(root,CorrectionStore.NAME+".fixture");
+        File blocked=failRead?base:new File(root,CorrectionStore.NAME+".new");
+        File child=new File(blocked,"keep");
+        CorrectionMemory.AutomaticGate automatic=new CorrectionMemory.AutomaticGate();
+        StringBuilder seen=new StringBuilder();
+        if(failRead)must(base.renameTo(backup),"save synthetic profile");
+        try{
+            must(blocked.mkdir(),"prepare unavailable path");
+            try{
+                must(child.mkdir(),"prevent orphan cleanup");
+                ui(()->{
+                    CorrectionMemory off=automatic.disable(saved,failRead,null);
+                    must(off!=null&&!off.autoEnabled()&&off.enabled!=failRead&&!automatic.allows(saved),
+                            "disable before worker");
+                    io.load(m->seen.append((failRead?m==null:CorrectionMemory.same(m,saved))?"P":"!"));
+                    io.save(saved,off,m->{
+                        automatic.choiceSaved(m!=null);
+                        seen.append(m==null?"X":"!");
+                    });
+                });
+                await(()->seen.length()>=2,"failed profile access");
+            }finally{
+                if(child.exists())must(child.delete(),"release fixture");
+                must(blocked.delete(),"unblock synthetic profile");
+            }
+        }finally{
+            if(failRead)must(backup.renameTo(base),"restore synthetic profile");
+        }
+        ui(()->io.loadForFinal(4000,m->{
+            AutoRules.Change edit=automatic.allows(m)?m.auto.apply(raw):null;
+            seen.append(CorrectionMemory.same(m,saved)&&raw.equals(edit==null?raw:edit.after)?"R":"!");
+        }));
+        await(()->seen.length()>=3,"reread after failed disable");
+        ui(()->must("PXR".contentEquals(seen),"opt-out recovery read="+failRead+" "+seen));
+    }
+
     private void profileProof(ProofActivity p){
         // Artificial delay inside the proof app's private directory lookup.
         // The real Android main Looper must return the raw result first.
@@ -161,8 +200,12 @@ public final class EditorProof extends Instrumentation {
                 .learnAuto(selected,"гранит").learnAuto(selected,"гранит").learnAuto(selected,"гранит");
         CorrectionMemory.AutomaticGate automatic=new CorrectionMemory.AutomaticGate();
         must(automatic.allows(saved)&&saved.auto.apply(raw)!=null,"active rule before failed disable");
+        ui(()->io[0].save(empty,saved,m->results.append(CorrectionMemory.same(m,saved)?"S":"!")));
+        await(()->results.length()>=2,"save synthetic profile");
+        File root=p.getApplicationContext().getNoBackupFilesDir();
+        optOutProof(io[0],root,saved,raw,true);
+        optOutProof(io[0],root,saved,raw,false);
         ui(()->{
-            io[0].save(empty,saved,m->results.append(CorrectionMemory.same(m,saved)?"S":"!"));
             io[0].save(empty,saved.toggle(false,true),m->{
                 if(m==null)automatic.failed();
                 results.append(m==null?"C":"!");
@@ -238,7 +281,7 @@ public final class EditorProof extends Instrumentation {
             recoveryProof(p);
             deadlineProof(p);
             profileProof(p);
-            result.putString("stream","\nRECOVERY_PROOF_PASS lost_preparation=1 lost_recording=1 exact_preview_rewrite=1 stale_result_rejected=1 async_profile=1 deadline_once=1 stale_save_rejected=1 stale_reset_rejected=1 lost_panel_owner=1 late_raw_once=1 late_sends=0 closed_menu=1 failed_disable_raw=1 lost_completion_after_release=1\nEDITOR_PROOF_PASS real_Android_field=1 actual_inserts=2 stable_anchors=1 exact_cursor=1 quick_preparation_cancel=1 actual_handler_timeout=1 resume_overdue=1 max_synthetic_owners=1 idle_restore=1 microphone_recording=not_tested ASR=synthetic\n");
+            result.putString("stream","\nRECOVERY_PROOF_PASS lost_preparation=1 lost_recording=1 exact_preview_rewrite=1 stale_result_rejected=1 async_profile=1 deadline_once=1 stale_save_rejected=1 stale_reset_rejected=1 lost_panel_owner=1 late_raw_once=1 late_sends=0 closed_menu=1 failed_disable_raw=1 lost_completion_after_release=1 failed_read_raw=1 failed_write_raw=1\nEDITOR_PROOF_PASS real_Android_field=1 actual_inserts=2 stable_anchors=1 exact_cursor=1 quick_preparation_cancel=1 actual_handler_timeout=1 resume_overdue=1 max_synthetic_owners=1 idle_restore=1 microphone_recording=not_tested ASR=synthetic\n");
             finish(Activity.RESULT_OK,result);
         }catch(Throwable ex){
             result.putString("stream","\nEDITOR_PROOF_FAIL "+ex.toString()+"\n");

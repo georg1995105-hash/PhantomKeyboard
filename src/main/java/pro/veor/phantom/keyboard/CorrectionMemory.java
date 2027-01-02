@@ -23,6 +23,14 @@ final class CorrectionMemory {
     // A successful reread or an unrelated manual save is not fresh consent.
     static final class AutomaticGate {
         private boolean hold;
+        // Suspend at the tap, before any storage access can fail or be cancelled.
+        // The worker still compares the displayed snapshot under its file lock.
+        CorrectionMemory disable(CorrectionMemory displayed,boolean personal,String rejectedKey){
+            if(displayed==null||!(personal?displayed.enabled:displayed.autoEnabled()))return null;
+            hold=true;
+            CorrectionMemory next=rejectedKey==null?displayed:displayed.rejectAuto(rejectedKey);
+            return personal?next.toggle(false,true):next.toggleAuto(false,true);
+        }
         void failed(){hold=true;}
         void choiceSaved(boolean saved){hold=!saved;}
         boolean allows(CorrectionMemory memory){return !hold&&memory!=null&&memory.autoEnabled();}

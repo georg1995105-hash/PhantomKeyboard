@@ -365,12 +365,14 @@ final class VoiceCorrections {
         if(autoConsent!=null)return "Включить автоисправления";
         return "";
     }
-    private void setAutoChoice(boolean on,String success){
+    private void enableAutomatic(String success){
         CorrectionMemory expected=state.memory;
         if(expected==null||store==null){state.automatic.failed();closeAutomatic();notice.accept("Автоисправления не включены: профиль недоступен");return;}
         CorrectionMemory next=expected;
         if(state.rejectedAutoKey!=null)next=next.rejectAuto(state.rejectedAutoKey);
-        next=next.toggleAuto(on,true);
+        saveChoice(next.toggleAuto(true,true),success);
+    }
+    private void saveChoice(CorrectionMemory next,String success){
         persist(next,false,ok->{
             state.automatic.choiceSaved(ok);
             if(ok)state.rejectedAutoKey=null;
@@ -389,7 +391,7 @@ final class VoiceCorrections {
             if(autoConsent!=null){
                 Candidate c=autoConsent;autoConsent=null;clearAutoChip();
                 if(state.memory!=null&&state.memory.autoChoice==CorrectionMemory.AUTO_UNSET&&sameAutomatic(c,e,ic,now)){
-                    setAutoChoice(true,"Автоисправления включены. Запоминаются ваши точные исправления в одинаковом контексте.");
+                    enableAutomatic("Автоисправления включены. Запоминаются ваши точные исправления в одинаковом контексте.");
                     return true;
                 }
                 return false;
@@ -587,6 +589,17 @@ final class VoiceCorrections {
             p.getMenu().add(0,7,5,"Отмена");
             p.setOnMenuItemClickListener(item->{
                 int id=item.getItemId();
+                if(id==2||id==8){
+                    if(!route.valid())return true;
+                    // Do not refresh away an explicit opt-out. The route pins the
+                    // displayed revision and save() checks it again on disk.
+                    CorrectionMemory off=state.automatic.disable(state.memory,id==2,state.rejectedAutoKey);
+                    if(off!=null){
+                        menuRequest.close();closeAutomatic();
+                        saveChoice(off,id==2?"Личные исправления выключены":"Автоисправления выключены");
+                        return true;
+                    }
+                }
                 refresh(()->{
                     try {
                     if(!route.valid())return;
@@ -597,16 +610,13 @@ final class VoiceCorrections {
                             report(ok?"Профиль исправлений удалён":"Не удалось удалить профиль");
                         });
                     });
-                    else if(id==2&&state.memory!=null){
-                        boolean on=!state.memory.enabled;
-                        if(on)confirm(route,"Личные исправления","Сохраняются только исправления, которые вы сами подтвердили. Подсказка по одному точному совпадению; замена только после подтверждения. Последняя фраза хранится до 90 с, пары — на устройстве. Аудио не сохраняется. Не сохраняйте пароли и личные данные.","Включить",true,()->{
+                    else if(id==2&&state.memory!=null&&!state.memory.enabled){
+                        confirm(route,"Личные исправления","Сохраняются только исправления, которые вы сами подтвердили. Подсказка по одному точному совпадению; замена только после подтверждения. Последняя фраза хранится до 90 с, пары — на устройстве. Аудио не сохраняется. Не сохраняйте пароли и личные данные.","Включить",true,()->{
                             if(route.valid()&&state.memory!=null&&!state.memory.enabled)write(state.memory.toggle(true,true),"Личные исправления включены");
                             else notice.accept("Не удалось включить личные исправления. Откройте меню снова.");
                         });
-                        else {closeAutomatic();clearCandidate();write(state.memory.toggle(false,true),"Личные исправления выключены");}
-                    } else if(id==8&&state.memory!=null){
-                        boolean on=!state.memory.autoEnabled();closeAutomatic();
-                        setAutoChoice(on,on?"Автоисправления включены":"Автоисправления выключены");
+                    } else if(id==8&&state.memory!=null&&!state.memory.autoEnabled()){
+                        closeAutomatic();enableAutomatic("Автоисправления включены");
                     } else if(id==9){if(automaticTap())changed.run();}
                     else if(id==3)offer(route);
                     else if(id==4)learn(route);
