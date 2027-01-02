@@ -2,8 +2,14 @@ package pro.veor.phantom.keyboard;
 
 import android.content.Context;
 import android.util.AtomicFile;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
 import java.io.*;
 import java.nio.channels.*;
+import java.util.concurrent.*;
+import java.util.function.Consumer;
+import java.util.function.Function;
 
 /** Private no-backup, compare-before-commit state. One zero-byte lock file is
  * created only at explicit write/reset; guard both panel and process races.
@@ -11,6 +17,63 @@ import java.nio.channels.*;
 final class CorrectionStore {
     static final String NAME="phantom-qa28-corrections-v1.bin";
     private static final Object LOCK=new Object();
+
+    /** One bounded FIFO for all panels. Even path resolution and lock acquisition
+     * occur on its worker. No caller-runs policy or waiting on the UI thread. */
+    static final class Async {
+        private static final ThreadPoolExecutor IO=new ThreadPoolExecutor(
+                1,1,30L,TimeUnit.SECONDS,new ArrayBlockingQueue<>(16),
+                task->new Thread(task,"KeyboardCorrectionStore"));
+        static { IO.allowCoreThreadTimeOut(true); }
+        private final Handler owner=new Handler(Looper.getMainLooper());
+        private final Context app;
+        Async(Context context){app=context.getApplicationContext();}
+        private void submit(Function<CorrectionStore,CorrectionMemory> work,Consumer<CorrectionMemory> done){
+            try{
+                IO.execute(()->{
+                    CorrectionMemory result=null;
+                    try{
+                        if(app!=null)result=work.apply(new CorrectionStore(app));
+                    }catch(IOException|RuntimeException|LinkageError ignored){}
+                    CorrectionMemory snapshot=result;
+                    owner.post(()->done.accept(snapshot));
+                });
+            }catch(RejectedExecutionException ex){
+                // Optional corrections must not block or strand ordinary dictation.
+                owner.post(()->done.accept(null));
+            }
+        }
+        void load(Consumer<CorrectionMemory> done){submit(CorrectionStore::load,done);}
+
+        // Both the deadline and the worker acknowledgement run on the owner.
+        // Drop the continuation on timeout so a late read cannot retain or rerun it.
+        private final class Pending implements Runnable {
+            private Consumer<CorrectionMemory> action;
+            private final long deadline;
+            Pending(long budget,Consumer<CorrectionMemory> done){
+                action=done;deadline=SystemClock.elapsedRealtime()+budget;
+            }
+            @Override public void run(){loaded(null);}
+            void loaded(CorrectionMemory now){
+                Consumer<CorrectionMemory> resume=action;
+                if(resume==null)return;
+                action=null;owner.removeCallbacks(this);
+                resume.accept(SystemClock.elapsedRealtime()<deadline?now:null);
+            }
+        }
+        void loadForFinal(long budget,Consumer<CorrectionMemory> done){
+            Pending pending=new Pending(budget,done);
+            if(!owner.postDelayed(pending,budget)){pending.run();return;}
+            load(pending::loaded);
+        }
+        void save(CorrectionMemory expected,CorrectionMemory next,Consumer<CorrectionMemory> done){
+            submit(s->s.save(expected,next)?next:null,done);
+        }
+        void reset(CorrectionMemory expected,Consumer<CorrectionMemory> done){
+            submit(s->s.reset(expected)?CorrectionMemory.empty():null,done);
+        }
+    }
+
     private final AtomicFile file;
     private final File guard;
     CorrectionStore(Context ctx)throws IOException{

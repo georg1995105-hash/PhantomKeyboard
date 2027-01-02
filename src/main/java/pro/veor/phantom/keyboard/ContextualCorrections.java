@@ -30,6 +30,10 @@ public final class ContextualCorrections {
         public String after(){return value.after;}
     }
 
+    /** Enclose one ordinary final callback. Resolves on the main thread once
+     * with the current profile, or with corrections disabled if unavailable. */
+    public void withFreshProfile(Runnable complete){delegate.withFreshProfile(complete);}
+
     public boolean menuAllowed(){return delegate.menuAllowed();}
     public void show(View existingAnchor){delegate.show(existingAnchor);}
     public void close(){delegate.close();}

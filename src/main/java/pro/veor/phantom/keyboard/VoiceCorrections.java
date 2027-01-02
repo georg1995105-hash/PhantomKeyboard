@@ -25,7 +25,8 @@ final class VoiceCorrections {
     private final Runnable changed;
     private static Shared canonical;
     private final Shared state;
-    private final CorrectionStore store;
+    private final CorrectionStore.Async store;
+    private boolean freshFinal;
     private Candidate candidate;
     private PopupMenu menu;
     private PopupWindow confirm;
@@ -39,19 +40,28 @@ final class VoiceCorrections {
     }
     // Canonical application-process state, no strong IME/editor/view reference.
     private static final class Shared {
-        final CorrectionStore store;CorrectionMemory memory;long revision;
-        boolean autoPersistenceHold;String rejectedAutoKey;
-        Shared(CorrectionStore s,CorrectionMemory m){store=s;memory=m;}
+        final CorrectionStore.Async store;
+        CorrectionMemory memory;
+        long revision;
+        boolean writing,autoPersistenceHold;
+        String rejectedAutoKey;
+        Shared(CorrectionStore.Async s){
+            store=s;
+            if(store!=null)store.load(now->{
+                if(!writing&&revision==0){memory=now;revision++;}
+            });
+        }
     }
     private static synchronized Shared shared(InputMethodService ime){
-        if(canonical==null){CorrectionStore st=null;CorrectionMemory m=null;
-            try{st=new CorrectionStore(ime);m=st.load();}catch(java.io.IOException|RuntimeException ignored){}
-            canonical=new Shared(st,m);
+        if(canonical==null){
+            CorrectionStore.Async worker=null;
+            try{worker=new CorrectionStore.Async(ime);}catch(RuntimeException|LinkageError ignored){}
+            canonical=new Shared(worker);
         }
         return canonical;
     }
     private static boolean supported(){return android.os.Build.VERSION.SDK_INT>=34;}
-    private boolean enabled(){return state.memory!=null&&state.memory.enabled;}
+    private boolean enabled(){return !state.writing&&state.memory!=null&&state.memory.enabled;}
     // Before any explicit action, check the durable profile. A stale menu/candidate
     // is invalidated even if another VoicePanel or process deleted/disabled state.memory.
 
@@ -95,7 +105,14 @@ final class VoiceCorrections {
     private Runnable autoChipAfterAction;
     private void dismissAutoPopup(){if(autoPopup!=null){android.widget.PopupWindow p=autoPopup;autoPopup=null;try{p.dismiss();}catch(RuntimeException ignored){}}}
     private void clearAutoChip(){dismissAutoPopup();autoChipAnchor.clear();autoChipAfterAction=null;}
-    private void closeAutomatic(){learning=null;undo=null;autoConsent=null;clearAutoChip();}
+    private final Runnable expireAutomatic=this::closeAutomatic;
+    private void closeAutomatic(){
+        main.removeCallbacks(expireAutomatic);
+        learning=null;undo=null;autoConsent=null;clearAutoChip();
+    }
+    private void expireAfter(long ttl){
+        if(!main.postDelayed(expireAutomatic,ttl))closeAutomatic();
+    }
     private int autoDp(int x){return Math.round(x*ime.getResources().getDisplayMetrics().density);}
     /** A single unobtrusive direct action, anchored to the existing mic, no new row. */
     void showAutomaticChip(View anchor,Runnable afterAction){
@@ -118,7 +135,13 @@ final class VoiceCorrections {
             p.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
             p.setOutsideTouchable(true);p.setTouchable(true);p.setElevation(autoDp(4));autoPopup=p;
             p.setOnDismissListener(()->{if(autoPopup==p)autoPopup=null;});
-            action.setOnClickListener(v->{dismissAutoPopup();if(automaticTap()&&afterAction!=null)afterAction.run();});
+            action.setOnClickListener(v->{
+                dismissAutoPopup();
+                Undo expected=undo;Candidate offered=autoConsent;
+                refresh(()->{
+                    if(undo==expected&&autoConsent==offered&&automaticTap()&&afterAction!=null)afterAction.run();
+                });
+            });
             int[] xy=new int[2];anchor.getLocationOnScreen(xy);
             p.showAtLocation(anchor,android.view.Gravity.TOP|android.view.Gravity.LEFT,
                 Math.max(autoDp(4),xy[0]-autoDp(150)),Math.max(autoDp(4),xy[1]-autoDp(44)));
@@ -129,14 +152,13 @@ final class VoiceCorrections {
             CorrectionScope.sameNow(shown)&&e==ime.getCurrentInputEditorInfo()&&ic==ime.getCurrentInputConnection();}
         catch(RuntimeException|LinkageError ex){return false;}
     }
-    private boolean automaticEnabled(){return supported()&&state.memory!=null&&state.memory.autoEnabled()&&!state.autoPersistenceHold;}
+    private boolean automaticEnabled(){return supported()&&!state.writing&&state.memory!=null&&state.memory.autoEnabled()&&!state.autoPersistenceHold;}
     AutoRules.Change automaticFinal(EditorInfo e,InputConnection ic,int anchor,String raw,String settled){
-        if(!automaticEnabled()||!numericReady(e,ic)||!CorrectionScope.allowed(e)||
+        if(!freshFinal||!automaticEnabled()||!numericReady(e,ic)||!CorrectionScope.allowed(e)||
                 raw==null||settled==null||anchor<0||anchor>Integer.MAX_VALUE-raw.length()||
                 !CorrectionScope.sameNow(shown))return null;
         try{
-            sync();
-            if(!automaticEnabled()||!numericReady(e,ic)||e!=ime.getCurrentInputEditorInfo()||ic!=ime.getCurrentInputConnection())return null;
+            if(e!=ime.getCurrentInputEditorInfo()||ic!=ime.getCurrentInputConnection())return null;
             AutoRules.Change c=state.memory.auto.apply(raw);
             return c!=null&&c.openAfter(settled)&&anchor<=Integer.MAX_VALUE-c.after.length()?c:null;
         }catch(RuntimeException|LinkageError ex){return null;}
@@ -145,22 +167,21 @@ final class VoiceCorrections {
      * With no verified native numeric callback the whole automatic mode stays inert. */
     void automaticRemembered(EditorInfo e,InputConnection ic,int anchor,String exact,AutoRules.Change change){
         closeAutomatic();
-        if(!supported()||state.memory==null||!numericReady(e,ic)||!CorrectionScope.allowed(e)||exact==null||exact.isEmpty()||
+        if(!freshFinal||!supported()||state.writing||state.memory==null||!numericReady(e,ic)||!CorrectionScope.allowed(e)||exact==null||exact.isEmpty()||
                 anchor<0||anchor>Integer.MAX_VALUE-exact.length()||!CorrectionScope.sameNow(shown))return;
         try{
-            sync();
-            if(state.memory==null)return;
             long now=SystemClock.elapsedRealtime();
             if(state.memory.autoChoice==CorrectionMemory.AUTO_UNSET&&!offeredAutoConsent){
                 Candidate c=new Candidate(e,ic,anchor,"",now,state.revision);
-                if(sameAutomatic(c,e,ic,now)){autoConsent=c;offeredAutoConsent=true;}
+                if(sameAutomatic(c,e,ic,now)){autoConsent=c;offeredAutoConsent=true;expireAfter(TTL_MS);}
                 return; // No field content retained until separate affirmative choice.
             }
             if(!automaticEnabled()||exact.length()>AutoRules.MAX_TEXT)return;
             Candidate c=new Candidate(e,ic,anchor,exact,now,state.revision);
             if(!sameAutomatic(c,e,ic,now))return;
-            if(change!=null&&exact.equals(change.after)){undo=new Undo(c,change,now,numericStart,numericEnd,numericComposing);return;}
-            if(change==null&&AutoRules.eligibleOwnedText(exact))learning=new Learning(c,now);
+            if(change!=null&&exact.equals(change.after))undo=new Undo(c,change,now,numericStart,numericEnd,numericComposing);
+            else if(change==null&&AutoRules.eligibleOwnedText(exact))learning=new Learning(c,now);
+            if(learning!=null||undo!=null)expireAfter(AUTO_TTL_MS);
         }catch(RuntimeException|LinkageError ex){closeAutomatic();}
     }
     /** Native numeric callback only. Any stale/unknown/non-owned bounds decline.
@@ -335,9 +356,7 @@ final class VoiceCorrections {
                 !sameAutomatic(l.owner,e,ic,fresh)||!CorrectionScope.sameNow(idle)){learning=null;return;}
         learning=null;CorrectionMemory expected=state.memory,next=expected.learnAuto(l.selected,l.typed);
         if(next==expected)return;
-        if(store!=null&&store.save(expected,next)){
-            state.memory=next;state.revision++;clearCandidate();
-        }else {state.autoPersistenceHold=true;sync();}
+        persist(next,false,ok->{if(!ok)state.autoPersistenceHold=true;});
     }
     boolean hasAutomaticAction(){return undo!=null||autoConsent!=null;}
     String automaticActionLabel(){
@@ -351,19 +370,19 @@ final class VoiceCorrections {
         CorrectionMemory next=expected;
         if(state.rejectedAutoKey!=null)next=next.rejectAuto(state.rejectedAutoKey);
         next=next.toggleAuto(on,true);
-        if(store.save(expected,next)){
-            state.memory=next;state.revision++;state.autoPersistenceHold=false;state.rejectedAutoKey=null;clearCandidate();closeAutomatic();notice.accept(success);
-        }else {
-            state.autoPersistenceHold=true;closeAutomatic();sync();
-            notice.accept("Не удалось сохранить выбор. Автоисправления временно отключены.");
-        }
+        persist(next,false,ok->{
+            state.autoPersistenceHold=!ok;
+            if(ok)state.rejectedAutoKey=null;
+            report(ok?success:"Не удалось сохранить выбор. Автоисправления временно отключены.");
+        });
     }
     /** Exact whole owned postimage checked first; then replace ONLY the changed open
      * word, never settled phrase bytes. Preserve cursor at the final phrase end. */
     boolean automaticTap(){
         if(autoConsent==null&&undo==null)return false;
         try{
-            sync();EditorInfo e=ime.getCurrentInputEditorInfo();InputConnection ic=ime.getCurrentInputConnection();
+            if(state.writing)return false;
+            EditorInfo e=ime.getCurrentInputEditorInfo();InputConnection ic=ime.getCurrentInputConnection();
             long now=SystemClock.elapsedRealtime();
             if(!CorrectionScope.sameNow(idle))return false;
             if(autoConsent!=null){
@@ -395,23 +414,64 @@ final class VoiceCorrections {
                 }
             }
             CorrectionMemory expected=state.memory,next=expected.rejectAuto(u.change.key);
-            boolean durable=next==expected||(store!=null&&store.save(expected,next));
-            if(durable){
-                if(next!=expected){state.memory=next;state.revision++;clearCandidate();}
-                state.rejectedAutoKey=null;
-            }else {
-                state.rejectedAutoKey=u.change.key;state.autoPersistenceHold=true;sync();
-            }
-            if(!durable)notice.accept((restored?"Текст отменён. ":"Отмена текста не подтверждена. ")+
-                    "Запрет не сохранён; автоисправления временно отключены.");
-            else notice.accept(restored?"Автоисправление отменено":"Текст изменился; отмена не подтверждена, правило отключено");
+            boolean verified=restored;
+            Consumer<Boolean> rejected=durable->{
+                if(durable)state.rejectedAutoKey=null;
+                else state.autoPersistenceHold=true;
+                if(!durable)report((verified?"Текст отменён. ":"Отмена текста не подтверждена. ")+
+                        "Запрет не сохранён; автоисправления временно отключены.");
+                else report(verified?"Автоисправление отменено":"Текст изменился; отмена не подтверждена, правило отключено");
+            };
+            if(next==expected)rejected.accept(true);
+            else persist(next,false,rejected);
             return true;
         }catch(RuntimeException|LinkageError ex){state.autoPersistenceHold=true;closeAutomatic();notice.accept("Отмена не подтверждена; автоисправления временно отключены");return true;}
     }
 
-    private void sync(){
-        CorrectionMemory now=store==null?null:store.load();
-        if(!CorrectionMemory.same(now,state.memory)){state.memory=now;state.revision++;clearCandidate();closeAutomatic();}
+    private void install(CorrectionMemory now){
+        if(!CorrectionMemory.same(now,state.memory)){
+            state.memory=now;state.revision++;
+            clearCandidate();closeAutomatic();
+        }
+    }
+    private void report(String message){
+        if(CorrectionScope.sameNow(shown)&&CorrectionScope.sameNow(idle))notice.accept(message);
+    }
+    private void refresh(Runnable action){
+        if(store==null)return;
+        store.load(now->{
+            if(state.writing){close();return;} // A later CAS is already in flight.
+            try{install(now);action.run();}
+            catch(RuntimeException|LinkageError ex){close();report("Не удалось открыть личные исправления");}
+        });
+    }
+    private void persist(CorrectionMemory next,boolean reset,Consumer<Boolean> done){
+        if(store==null||state.writing||next==null){done.accept(false);return;}
+        state.writing=true;
+        Consumer<CorrectionMemory> saved=now->{
+            state.writing=false;
+            state.memory=now;state.revision++;
+            clearCandidate();closeAutomatic();
+            done.accept(now!=null);
+        };
+        // The worker compares the original immutable snapshot under the file lock.
+        if(reset)store.reset(state.memory,saved);
+        else store.save(state.memory,next,saved);
+    }
+
+    // One read for one ordinary Stop. A slow or unavailable profile cannot
+    // postpone delivery indefinitely, replay a callback, or enable stale rules.
+    private static final long PROFILE_BUDGET_MS=100;
+    void withFreshProfile(Runnable action){
+        if(!supported()||store==null){action.run();return;}
+        store.loadForFinal(PROFILE_BUDGET_MS,now->{
+            boolean previous=freshFinal;
+            freshFinal=false;
+            try{
+                if(!state.writing&&now!=null){install(now);freshFinal=true;}
+            }catch(RuntimeException|LinkageError ignored){freshFinal=false;}
+            try{action.run();}finally{freshFinal=previous;}
+        });
     }
     private final class Route {
         final WeakReference<View> anchor;
@@ -422,10 +482,11 @@ final class VoiceCorrections {
             anchor=new WeakReference<>(v);editor=new WeakReference<>(e);connection=new WeakReference<>(ic);
             type=e.inputType;field=e.fieldId;options=e.imeOptions;packageName=e.packageName;revision=state.revision;
         }
-        boolean valid(){
+        boolean valid(){return revision==state.revision&&sameField();}
+        boolean sameField(){
             try{
                 View v=anchor.get();EditorInfo e=editor.get();
-                return revision==state.revision&&v!=null&&v.isAttachedToWindow()&&v.isShown()&&
+                return !state.writing&&v!=null&&v.isAttachedToWindow()&&v.isShown()&&
                     CorrectionScope.sameNow(shown)&&CorrectionScope.sameNow(idle)&&
                     e!=null&&CorrectionScope.allowed(e)&&e.inputType==type&&e.fieldId==field&&e.imeOptions==options&&java.util.Objects.equals(e.packageName,packageName)&&
                     e==ime.getCurrentInputEditorInfo()&&connection.get()!=null&&connection.get()==ime.getCurrentInputConnection();
@@ -454,9 +515,7 @@ final class VoiceCorrections {
         clearCandidate();
         // No passive editor read. The existing final insertion proof is the
         // prerequisite, and the feature is default-off. Recheck durable opt-in.
-        if(!supported()||!enabled())return false;
-        sync();
-        if(!enabled()||!CorrectionScope.allowed(e)||exact==null||anchor<0||
+        if(!freshFinal||!supported()||!enabled()||!CorrectionScope.allowed(e)||exact==null||anchor<0||
                 anchor>Integer.MAX_VALUE-exact.length()||!CorrectionScope.sameNow(shown))return false;
         CorrectionMemory.Hit hit=state.memory.matchingTerm(exact);
         String key; int offset;
@@ -499,7 +558,12 @@ final class VoiceCorrections {
     void show(View tapped){
         try{
             if(!menuAllowed()||!CorrectionScope.sameNow(shown)||!CorrectionScope.sameNow(idle))return;
-            sync();
+            Route initial=new Route(tapped,ime.getCurrentInputEditorInfo(),ime.getCurrentInputConnection());
+            refresh(()->{if(initial.sameField())showLoaded(tapped);});
+        }catch(RuntimeException|LinkageError ex){notice.accept("Не удалось открыть личные исправления");}
+    }
+    private void showLoaded(View tapped){
+        try{
             Route route=new Route(tapped,ime.getCurrentInputEditorInfo(),ime.getCurrentInputConnection());
             if(!route.valid())return;
             PopupMenu p=new PopupMenu(ime,tapped);
@@ -521,13 +585,15 @@ final class VoiceCorrections {
             p.getMenu().add(0,7,5,"Отмена");
             p.setOnMenuItemClickListener(item->{
                 int id=item.getItemId();
-                main.post(()->{
+                refresh(()->{
                     try {
-                    sync();if(!route.valid())return;
+                    if(!route.valid())return;
                     if(id==1)confirm(route,"Удалить недоступный профиль?","Будут удалены только личные исправления. Другие данные клавиатуры не изменятся.","Удалить",()->{
                         if(!route.valid())return;
-                        if(store.reset(state.memory)){state.memory=CorrectionMemory.empty();state.revision++;state.autoPersistenceHold=false;state.rejectedAutoKey=null;clearCandidate();closeAutomatic();notice.accept("Профиль исправлений удалён");}
-                        else notice.accept("Не удалось удалить профиль");
+                        persist(CorrectionMemory.empty(),true,ok->{
+                            if(ok){state.autoPersistenceHold=false;state.rejectedAutoKey=null;}
+                            report(ok?"Профиль исправлений удалён":"Не удалось удалить профиль");
+                        });
                     });
                     else if(id==2&&state.memory!=null){
                         boolean on=!state.memory.enabled;
@@ -558,7 +624,7 @@ final class VoiceCorrections {
         activeRoute=route;menu=p;p.setOnDismissListener(x->{if(menu==p){menu=null;if(confirm==null)activeRoute=null;}});p.show();
     }
     private void chooseDelete(Route route){
-        sync();if(!route.valid()||state.memory==null)return;
+        if(!route.valid()||state.memory==null)return;
         View anchor=route.anchor.get();if(anchor==null)return;
         PopupMenu p=new PopupMenu(ime,anchor);
         final String[] keys=state.memory.entries().keySet().toArray(new String[0]);
@@ -567,8 +633,8 @@ final class VoiceCorrections {
         p.setOnMenuItemClickListener(item->{
             int id=item.getItemId();if(id<1||id>keys.length)return true;
             String k=keys[id-1];
-            main.post(()->{
-                sync();if(!route.valid()||state.memory==null)return;
+            refresh(()->{
+                if(!route.valid()||state.memory==null)return;
                 String v=state.memory.entries().get(k);if(v==null)return;
                 confirm(route,"Удалить исправление?",pair(k,v),"Удалить",()->{
                     if(route.valid()&&state.memory!=null&&v.equals(state.memory.entries().get(k))){
@@ -579,7 +645,7 @@ final class VoiceCorrections {
         });openMenu(p,route);
     }
     private void learn(Route route){
-        sync();Candidate c=candidate;
+        Candidate c=candidate;
         if(!current(route,c))return;
         // The user explicitly chose to read their selection. No automatic reading on menu open.
         String raw=CorrectionScope.selected(route.connection.get(),c.anchor);
@@ -598,7 +664,7 @@ final class VoiceCorrections {
         });
     }
     private void offer(Route route){
-        sync();Candidate c=candidate;
+        Candidate c=candidate;
         if(!current(route,c))return;
         String dst=state.memory.suggestion(c.exact);
         if(dst==null)return;
@@ -616,11 +682,7 @@ final class VoiceCorrections {
     }
     private String pair(String a,String b){return "Распознано:\n"+a+"\n\nИсправлено:\n"+b;}
     private void write(CorrectionMemory next,String success){
-        CorrectionMemory expected=state.memory;
-        if(store==null||next==null||!store.save(expected,next)){
-            state.memory=null;state.revision++;clearCandidate();closeAutomatic();notice.accept("Не удалось подтвердить сохранение");return;
-        }
-        state.memory=next;state.revision++;clearCandidate();closeAutomatic();notice.accept(success);
+        persist(next,false,ok->report(ok?success:"Не удалось подтвердить сохранение"));
     }
     private int dp(int n){return Math.round(n*ime.getResources().getDisplayMetrics().density);}
     /** A non-editable anchored confirmation. No new settings Activity, no keyboard
@@ -678,27 +740,18 @@ final class VoiceCorrections {
             activeRoute=route;confirm=w;
             no.setOnClickListener(v->w.dismiss());
             yes.setOnClickListener(v->{
-                if(enableConsent){
-                    // The enable action writes only the opt-in flag; never dismiss the
-                    // confirmation (and possibly change the IME route) before the check.
+                if(confirm!=w||!route.valid()){w.dismiss();return;}
+                yes.setEnabled(false);
+                refresh(()->{
                     try{
                         if(confirm!=w||!route.valid()){
-                            notice.accept("Поле изменилось. Личные исправления не включены.");
+                            if(enableConsent)report("Профиль или поле изменились. Личные исправления не включены.");
                             return;
                         }
-                        sync();
-                        if(confirm!=w||!route.valid()){
-                            notice.accept("Профиль или поле изменились. Личные исправления не включены.");
-                            return;
-                        }
-                        positive.run();
-                    }catch(RuntimeException|LinkageError ex){
-                        notice.accept("Не удалось включить личные исправления.");
+                        if(!enableConsent)w.dismiss();
+                        if(route.valid())positive.run();
                     }finally{if(confirm==w)w.dismiss();}
-                    return;
-                }
-                if(confirm!=w||!route.valid()){w.dismiss();return;}
-                w.dismiss();sync();if(route.valid())positive.run();
+                });
             });
             w.setOnDismissListener(()->{
                 if(confirm==w){confirm=null;if(menu==null)activeRoute=null;}

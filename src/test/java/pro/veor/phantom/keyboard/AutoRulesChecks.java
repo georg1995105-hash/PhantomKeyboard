@@ -54,6 +54,12 @@ public final class AutoRulesChecks {
         yes(maxSel!=null&&!new AutoRules.Change(maxSel,"граниты").openAfter(""),"no output exceeds undo extent");
         yes(m.auto.apply("отправь гранат на схеме")==null&&m.auto.apply("гранат")==null,"no global valid word substitution");
         yes(m.auto.apply(raw+" и "+raw)==null,"ambiguous multiple match denied");
+        String dense="а ".repeat((AutoRules.MAX_TEXT-raw.length())/2);
+        AutoRules.Change last=m.auto.apply(dense+raw);
+        yes(last!=null&&(dense+fixed).equals(last.after)&&AutoRules.eligibleOwnedText(dense+raw),
+                "last eligible word in dense input");
+        yes(!AutoRules.eligibleOwnedText("а ".repeat(AutoRules.MAX_TEXT/2))&&
+                m.auto.apply("а ".repeat(AutoRules.MAX_TEXT/2))==null,"no eligible candidate at the bound");
         yes(m.auto.apply(raw+" 123")==null,"numeric/technical sentence denied");
         for(String bad:new String[]{"нет","неверно","пять","двадцать","минус","плюс","полтора","двоих","троих","Анна","Codex","42","пиздец","блять","ебать"})
             yes(!AutoRules.safeWord(bad),"protected token "+bad);

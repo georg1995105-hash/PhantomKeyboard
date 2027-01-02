@@ -9,7 +9,7 @@ public final class FinalDeliveryAdapterChecks {
     private static final class Doc implements OwnedFinalEditor.Operations {
         final String left="Перед [",right="] после";
         final int anchor=left.length();
-        String value;int cursor,first=-1,last=-1,commits,batches,ends;
+        String value,committed;int cursor,first=-1,last=-1,commits,batches,ends,changedFrom;
         boolean route=true,batch=true,finish=true,flipOnBegin,failAfterWrite;
         Doc(String owned){value=left+owned+right;cursor=anchor+owned.length();}
         @Override public boolean sameRoute(){return route;}
@@ -23,6 +23,7 @@ public final class FinalDeliveryAdapterChecks {
         @Override public boolean commit(String text){
             commits++;
             int a=first<0?cursor:first,b=last<0?cursor:last;
+            changedFrom=a;committed=text;
             value=value.substring(0,a)+text+value.substring(b);cursor=a+text.length();
             first=last=-1;
             return !failAfterWrite;
@@ -69,7 +70,15 @@ public final class FinalDeliveryAdapterChecks {
         must(append.commits==1&&append.batches==1&&append.ends==1&&!e.insertVerified("утро завтра"),"one batch/commit, no replay");
         Doc rewrite=new Doc("фраза черновик");
         must(rewrite.editor("фраза черновик","фраза ").insertVerified("фраза итог")&&rewrite.text("фраза итог"),"rewrite only owned preview");
-        must(rewrite.commits==1,"one rewrite commit");
+        must(rewrite.commits==1&&rewrite.changedFrom==rewrite.anchor+"фраза ".length()&&
+                "итог".equals(rewrite.committed),"settled prefix never rewritten");
+        Doc shorter=new Doc("уже готово черновик");
+        must(shorter.editor("уже готово черновик","уже готово").insertVerified("уже готово")&&
+                shorter.text("уже готово")&&shorter.commits==1&&shorter.committed.isEmpty(),
+                "discard only the unconfirmed preview");
+        Doc split=new Doc("😃 тест");
+        must(!split.editor("😃 тест","😃".substring(0,1)).insertVerified("😄 итог")&&split.commits==0,
+                "invalid UTF-16 boundary cannot split a character");
         Doc settled=new Doc("готово");
         must(settled.editor("готово","готово").insertVerified("готово")&&settled.commits==0,"identical visible final needs no commit");
         Doc mismatch=new Doc("имеется");

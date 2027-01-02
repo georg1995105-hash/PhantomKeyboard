@@ -111,7 +111,12 @@ public final class Finalization {
     boolean backendReleased(long id) {
         if (!owns(id) || phase == Phase.IDLE || released) return false;
         released = true;
-        if (phase == Phase.DRAINING) phase = Phase.IDLE;
+        // Capture and decoder have both ended. Before Stop there is no
+        // final callback to wait for and no watchdog to recover the UI.
+        // After Stop a result may still be queued on the owner thread.
+        if (phase == Phase.PREPARING || phase == Phase.RECORDING)
+            retire(Outcome.BACKEND_FAILED);
+        else if (phase == Phase.DRAINING) phase = Phase.IDLE;
         return true;
     }
 

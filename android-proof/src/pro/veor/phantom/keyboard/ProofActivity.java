@@ -26,6 +26,7 @@ public final class ProofActivity extends Activity {
     long id,owner;
     int maxOwners,owners,recordings,stops,cancels,deliveries;
     boolean stall;
+    String preview="",settled="";
     Runnable pending;
     final FinalDeliveryAdapter.Route route=new FinalDeliveryAdapter.Route(){
         @Override public Object currentToken(){return token;}
@@ -61,6 +62,7 @@ public final class ProofActivity extends Activity {
     }
     void seed() {
         if(owner!=0||!delivery.canStart())throw new AssertionError("Owner still active");
+        preview=settled="";
         field.setText(LEFT+RIGHT);field.requestFocus();field.setSelection(LEFT.length());
         token=new Object();
         connection=field.onCreateInputConnection(new EditorInfo());
@@ -86,7 +88,7 @@ public final class ProofActivity extends Activity {
             pending=null;
             delivery.stage(generation,Finalization.Stage.POST_UI);
             release(generation);
-            if(delivery.complete(generation,WORDS,"","")==Finalization.Outcome.DELIVERED)deliveries++;
+            if(delivery.complete(generation,WORDS,preview,settled)==Finalization.Outcome.DELIVERED)deliveries++;
             if(delivery.complete(generation,"duplicate","","")!=Finalization.Outcome.NONE)
                 throw new AssertionError("Duplicate completion accepted");
         };
@@ -99,6 +101,10 @@ public final class ProofActivity extends Activity {
         // This backend deliberately owns no hardware or native engine. Its
         // actual posted work is cancelled before acknowledging lease release.
         handler.postDelayed(()->release(generation),35);
+    }
+    void endUnexpectedly(){
+        if(pending!=null){handler.removeCallbacks(pending);pending=null;}
+        release(owner);
     }
     private void release(long generation) {
         if(owner!=generation||owners!=1)throw new AssertionError("Wrong lease release");

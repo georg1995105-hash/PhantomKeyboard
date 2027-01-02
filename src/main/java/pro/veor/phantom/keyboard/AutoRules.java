@@ -95,7 +95,8 @@ final class AutoRules {
     }
     static boolean eligibleOwnedText(String text){
         if(!safeText(text))return false;
-        for(Word w:words(text))if(select(text,w.start,w.end)!=null)return true;
+        List<Word> a=words(text);
+        for(int i=1;i+1<a.size();i++)if(eligibleAt(text,a,i))return true;
         return false;
     }
     private static boolean spaces(String s,int a,int b){
@@ -118,15 +119,22 @@ final class AutoRules {
     }
     // Both adjacent spoken words must be present in the same sentence; not an isolated
     // valid-word pair even if the user has corrected it many times elsewhere.
+    private static boolean eligibleAt(String text,List<Word> a,int i){
+        Word l=a.get(i-1),w=a.get(i),r=a.get(i+1);
+        return safeWord(w.text)&&safeContext(l.text)&&safeContext(r.text)&&
+                spaces(text,l.end,w.start)&&spaces(text,w.end,r.start);
+    }
+    private static Selection selectionAt(String text,List<Word> a,int i){
+        if(!eligibleAt(text,a,i))return null;
+        Word w=a.get(i);
+        return new Selection(text,w.start,w.end,key(a.get(i-1).text,w.text,a.get(i+1).text));
+    }
     static Selection select(String text,int start,int end){
         if(!safeText(text)||start<0||end>text.length()||start>=end)return null;
         List<Word> a=words(text);
         for(int i=1;i+1<a.size();i++){
-            Word l=a.get(i-1),w=a.get(i),r=a.get(i+1);
-            if(w.start!=start||w.end!=end)continue;
-            if(!safeWord(w.text)||!safeContext(l.text)||!safeContext(r.text)||
-                    !spaces(text,l.end,w.start)||!spaces(text,w.end,r.start))return null;
-            return new Selection(text,start,end,key(l.text,w.text,r.text));
+            Word w=a.get(i);
+            if(w.start==start&&w.end==end)return selectionAt(text,a,i);
         }
         return null;
     }
@@ -151,7 +159,7 @@ final class AutoRules {
         Change found=null;
         List<Word> a=words(text);
         for(int i=1;i+1<a.size();i++){
-            Word w=a.get(i);Selection s=select(text,w.start,w.end);if(s==null)continue;
+            Selection s=selectionAt(text,a,i);if(s==null)continue;
             Rule r=rules.get(s.key);if(r==null||r.confirmations<MIN_CONFIRM)continue;
             if(found!=null)return null; // No multiple/ambiguous automatic replacement.
             found=new Change(s,r.target);

@@ -72,6 +72,17 @@ def integrate(panel,speech):
         return replace_once(b,old,new,"confirm only on valid next normal voice")
     p=part(p,"    private void micTap(View tapped, boolean fromNative, boolean diagnostic,boolean reference) {\n",
         "    private static boolean canSend(EditorInfo e) {",next_voice,"normal microphone")
+    # Read the durable profile once off the UI thread, bounded by the delivery
+    # watchdog. No optional I/O on diagnostic, empty, failed or Send paths.
+    p=replace_once(p,"            try { posted=main.post(() -> completed(output,retry)); }\n",
+        """            try { posted=main.post(()->{
+                if(deliveryId!=0&&deliveryOwner==this&&take.stop.get()==1&&
+                        finalDelivery.phase()==Finalization.Phase.FINALIZING&&
+                        !lost&&!failed&&!cancelled&&!sendRequested&&!output.isEmpty()){
+                    corrections.withFreshProfile(()->completed(output,retry));
+                }else completed(output,retry);
+            }); }
+""","bounded profile read for ordinary final")
     head="        void completed(String text,LocalSpeech.EmptyRetry retry) {\n"
     if p.count(head)!=1:raise ValueError("terminal callback must be unique")
     i=p.index(head);a=p[:i];b=p[i:]

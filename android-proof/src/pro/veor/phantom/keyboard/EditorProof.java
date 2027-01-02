@@ -3,6 +3,14 @@ package pro.veor.phantom.keyboard;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Intent;
+import android.content.Context;
+import android.content.ContextWrapper;
+import android.os.Looper;
+import android.text.TextWatcher;
+import android.text.Editable;
+import java.io.File;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import android.os.Bundle;
 import android.os.SystemClock;
 import java.util.concurrent.atomic.AtomicReference;
@@ -25,6 +33,80 @@ public final class EditorProof extends Instrumentation {
             SystemClock.sleep(20L);
         }while(SystemClock.elapsedRealtime()<end);
         throw new AssertionError("Timeout "+phase);
+    }
+    private void recoveryProof(ProofActivity p){
+        long[] lost=new long[2];
+        ui(()->{
+            p.stall=false;p.seed();p.mic.performClick();lost[0]=p.id;
+            p.endUnexpectedly();
+            must(p.idle()&&p.delivery.outcome()==Finalization.Outcome.BACKEND_FAILED&&
+                    !p.delivery.recording(lost[0])&&p.exactEmpty(),"lost during preparation");
+            p.mic.performClick();
+        });
+        await(()->p.delivery.phase()==Finalization.Phase.RECORDING,"recover preparation");
+        ui(()->{
+            lost[1]=p.id;p.endUnexpectedly();
+            must(p.idle()&&p.delivery.outcome()==Finalization.Outcome.BACKEND_FAILED&&
+                    p.exactEmpty()&&!p.delivery.stop(lost[1],100),"lost recording before Stop");
+            p.mic.performClick();
+        });
+        await(()->p.delivery.phase()==Finalization.Phase.RECORDING,"recover recording");
+        int[] writes={0,-1};
+        ui(()->{
+            p.settled="обычная ";p.preview=p.settled+"проба";
+            must(p.connection.commitText(p.preview,1),"seed composing preview");
+            p.field.addTextChangedListener(new TextWatcher(){
+                @Override public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+                @Override public void afterTextChanged(Editable s){}
+                @Override public void onTextChanged(CharSequence s,int start,int before,int count){
+                    writes[0]++;writes[1]=start;
+                }
+            });
+            p.stop.performClick();
+            must(!p.delivery.backendReleased(lost[1])&&
+                    p.delivery.complete(lost[1],"лишнее","","")==Finalization.Outcome.NONE,"late owner ignored");
+        });
+        await(p::idle,"recovered final idle");
+        ui(()->must(p.exactFinal()&&p.deliveries==3&&p.maxOwners==1&&writes[0]==1&&
+                writes[1]==ProofActivity.LEFT.length()+p.settled.length(),"rewrite open preview exactly once"));
+    }
+
+    private void profileProof(ProofActivity p){
+        // Artificial delay inside the proof app's private directory lookup.
+        // The real Android main Looper must return the raw result first.
+        CountDownLatch gate=new CountDownLatch(1),entered=new CountDownLatch(1);
+        Context scoped=new ContextWrapper(p.getApplicationContext()){
+            @Override public Context getApplicationContext(){return this;}
+            @Override public File getNoBackupFilesDir(){
+                must(Looper.myLooper()!=Looper.getMainLooper(),"file access on UI");
+                entered.countDown();
+                try{must(gate.await(8,TimeUnit.SECONDS),"worker not released");}
+                catch(InterruptedException ex){throw new AssertionError(ex);}
+                return super.getNoBackupFilesDir();
+            }
+        };
+        CorrectionStore.Async[] io=new CorrectionStore.Async[1];
+        int[] calls={0};
+        StringBuilder results=new StringBuilder();
+        try{
+            ui(()->{
+                io[0]=new CorrectionStore.Async(scoped);
+                io[0].loadForFinal(60,m->{calls[0]++;results.append(m==null?"T":"!");});
+            });
+            await(()->entered.getCount()==0&&calls[0]==1,"nonblocking profile timeout");
+        }finally{gate.countDown();}
+        CorrectionMemory empty=CorrectionMemory.empty();
+        CorrectionMemory saved=empty.toggle(true,true).save("гранат","гранит",true);
+        ui(()->{
+            io[0].save(empty,saved,m->results.append(CorrectionMemory.same(m,saved)?"S":"!"));
+            io[0].save(empty,empty,m->results.append(m==null?"C":"!"));
+            io[0].reset(empty,m->results.append(m==null?"R":"!"));
+            io[0].loadForFinal(4000,m->results.append(CorrectionMemory.same(m,saved)?"L":"!"));
+            io[0].reset(saved,m->results.append(CorrectionMemory.same(m,empty)?"D":"!"));
+            io[0].load(m->results.append(CorrectionMemory.same(m,empty)?"E":"!"));
+        });
+        await(()->results.length()>=7,"durable profile callbacks");
+        ui(()->must(calls[0]==1&&"TSCRLDE".contentEquals(results),"late profile, CAS, reset: "+results));
     }
     @Override public void onStart(){
         Bundle result=new Bundle();
@@ -82,7 +164,9 @@ public final class EditorProof extends Instrumentation {
             });
             await(p::idle,"resume deadline release");
             ui(()->must(p.exactEmpty()&&p.cancels==3&&p.maxOwners==1,"overdue watchdog removed exactly once"));
-            result.putString("stream","\nEDITOR_PROOF_PASS real_Android_field=1 actual_inserts=2 stable_anchors=1 exact_cursor=1 quick_preparation_cancel=1 actual_handler_timeout=1 resume_overdue=1 max_synthetic_owners=1 idle_restore=1 microphone_recording=not_tested ASR=synthetic\n");
+            recoveryProof(p);
+            profileProof(p);
+            result.putString("stream","\nRECOVERY_PROOF_PASS lost_preparation=1 lost_recording=1 exact_preview_rewrite=1 stale_result_rejected=1 async_profile=1 deadline_once=1 stale_save_rejected=1 stale_reset_rejected=1\nEDITOR_PROOF_PASS real_Android_field=1 actual_inserts=2 stable_anchors=1 exact_cursor=1 quick_preparation_cancel=1 actual_handler_timeout=1 resume_overdue=1 max_synthetic_owners=1 idle_restore=1 microphone_recording=not_tested ASR=synthetic\n");
             finish(Activity.RESULT_OK,result);
         }catch(Throwable ex){
             result.putString("stream","\nEDITOR_PROOF_FAIL "+ex.toString()+"\n");

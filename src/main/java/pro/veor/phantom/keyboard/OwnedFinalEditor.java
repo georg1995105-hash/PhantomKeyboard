@@ -42,14 +42,18 @@ final class OwnedFinalEditor implements Finalization.Editor {
         if(!current() || text.isEmpty() || !text.startsWith(stable) ||
                 anchor>Integer.MAX_VALUE-text.length())return false;
         boolean rewrite=!text.startsWith(own);
-        String tail=rewrite?text:text.substring(own.length());
+        // Never feed the settled prefix back through an editor's filters.
+        // Only the mutable preview is replaceable; an append has no overlap.
+        int offset=rewrite?stable.length():own.length();
+        if(offset>0&&Character.isHighSurrogate(text.charAt(offset-1)))return false;
+        String tail=text.substring(offset);
         boolean began=false,written=false;
         try {
             began=editor.beginBatch();
             if(!began||!current())return false;
             if(rewrite) {
-                if(own.isEmpty()||!editor.composingRegion(anchor,anchor+own.length())||!current())return false;
-                written=editor.commit(text);
+                if(offset>=own.length()||!editor.composingRegion(anchor+offset,anchor+own.length())||!current())return false;
+                written=editor.commit(tail);
             } else {
                 if(!editor.finishComposition()||!current())return false;
                 written=tail.isEmpty()||editor.commit(tail);

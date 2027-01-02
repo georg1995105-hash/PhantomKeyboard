@@ -187,6 +187,9 @@ def integrate(panel, speech):
     p=replace_once(p,"        if (!s.ownsCursor()) { s.lose(); refresh(); return; }\n",
         """        if (!s.ownsCursor()) { s.lose(); refresh(); return; }
         if(s.deliveryId!=0){
+            // A second tap must not change the first accepted Stop into Send.
+            if(deliveryOwner!=s||(finalDelivery.phase()!=Finalization.Phase.PREPARING&&
+                    finalDelivery.phase()!=Finalization.Phase.RECORDING))return;
             s.sendRequested=arrow&&canSend(s.editor);
             if(s.take.startup.recording())finalDelivery.recording(s.deliveryId);
             if(finalDelivery.stop(s.deliveryId,FINAL_DELIVERY_BUDGET_MS)){

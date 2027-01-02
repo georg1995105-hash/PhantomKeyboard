@@ -95,6 +95,21 @@ public final class FinalizationChecks {
         must(f.stop(broken,241,100)&&f.backendFailed(broken),"explicit backend exception");
         must(f.outcome()==Finalization.Outcome.BACKEND_FAILED&&f.needsDrain(),"failed is not successful empty");
         must(f.backendReleased(broken)&&f.canStart(),"failed owner really released");
+        long noStart=f.start(245);
+        must(f.backendReleased(noStart)&&f.canStart()&&f.outcome()==Finalization.Outcome.BACKEND_FAILED,
+                "released without recorder-ready returns idle without Stop");
+        must(!f.recording(noStart)&&!f.stop(noStart,246,100),"late ready or Stop rejected");
+        long disappeared=record(f,247);
+        must(f.backendReleased(disappeared)&&f.canStart()&&f.outcome()==Finalization.Outcome.BACKEND_FAILED,
+                "lost worker before Stop cannot strand the session");
+        long recovered=record(f,248);
+        must(!f.backendReleased(disappeared)&&f.result(disappeared,"лишнее",249,e)==Finalization.Outcome.NONE,
+                "dead owner cannot release or write into recovered generation");
+        must(f.stop(recovered,250,10)&&f.backendReleased(recovered)&&!f.canStart(),
+                "after Stop release must keep queued result pending");
+        Editor clean=new Editor();
+        must(f.result(recovered,"снова",251,clean)==Finalization.Outcome.DELIVERED&&clean.writes==1&&f.canStart(),
+                "new owner writes once after recovery");
         System.out.println("FINALIZATION_CHECKS_PASS " + checks);
     }
 }
