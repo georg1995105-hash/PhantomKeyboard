@@ -102,7 +102,7 @@ PANEL_BINDING = r'''
 SESSION_BINDING = r'''
         private long deliveryId;
         private volatile boolean deliveryDecodingFinal,deliverySerialReleased;
-        private boolean deliveryTimedOut,deliveryInterrupted;
+        private boolean deliveryTimedOut,deliveryInterrupted,deliveryCompleting;
         private final java.util.concurrent.atomic.AtomicBoolean deliveryReleasePosted =
                 new java.util.concurrent.atomic.AtomicBoolean();
 
@@ -111,18 +111,25 @@ SESSION_BINDING = r'''
             deliveryInterrupted=true;
             sendRequested=false;
             cancelled=true;
+            // checkDeadline() may synchronously expire from inside completed().
+            // Let that callback finish its existing cleanup without re-entering it.
+            if(deliveryCompleting)return;
             try{
                 pendingLive.set(null);
                 dropDraft();
                 // Use the ordinary cancellation cleanup; a late worker callback
                 // for this generation is now permanently ineligible.
                 finishOwnedCallback("",null);
-            }finally{
-                if(VoicePanel.this.session==this)VoicePanel.this.session=null;
-                if(VoicePanel.this.session==null){
-                    hint="Распознавание прервалось. Начните диктовку снова";
-                    VoicePanel.this.refresh();
-                }
+            }finally{detachInterrupted();}
+        }
+
+        private void detachInterrupted() {
+            if(deliveryOwner==this)deliveryOwner=null;
+            if(VoicePanel.this.session==this)VoicePanel.this.session=null;
+            if(VoicePanel.this.session==null){
+                hint=deliveryTimedOut?"Не удалось вовремя завершить распознавание":
+                        "Распознавание прервалось. Начните диктовку снова";
+                VoicePanel.this.refresh();
             }
         }
 
@@ -263,7 +270,14 @@ def integrate(panel, speech):
     head="        void completed(String text,LocalSpeech.EmptyRetry retry) {\n"
     if p.count(head)!=1:raise ValueError("final owner callback: expected one")
     i=p.index(head);a=p[:i];b=p[i:]
-    b=replace_once(b,head,head+'''            if(!deliveryInterrupted)finishOwnedCallback(text,retry);
+    b=replace_once(b,head,head+'''            if(deliveryId==0){finishOwnedCallback(text,retry);return;}
+            if(deliveryInterrupted||deliveryCompleting)return;
+            deliveryCompleting=true;
+            try{finishOwnedCallback(text,retry);}
+            finally{
+                deliveryCompleting=false;
+                if(deliveryInterrupted)detachInterrupted();
+            }
         }
 
         private void finishOwnedCallback(String text,LocalSpeech.EmptyRetry retry) {

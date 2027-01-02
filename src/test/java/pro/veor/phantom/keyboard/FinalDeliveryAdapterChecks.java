@@ -48,9 +48,15 @@ public final class FinalDeliveryAdapterChecks {
     }
 
     private static final class Events implements FinalDeliveryAdapter.Hooks {
-        int stops,cancels,renders;Finalization.Phase phase;Finalization.Outcome outcome;
+        int stops,cancels,renders,interruptions;
+        long lastInterrupted;
+        Finalization.Phase phase;Finalization.Outcome outcome;
         @Override public void stopAndFinish(long generation){stops++;}
         @Override public void cancelAndDrain(long generation){cancels++;}
+        @Override public void interrupted(long generation){
+            must(phase==Finalization.Phase.IDLE&&generation!=lastInterrupted,"one retirement after IDLE");
+            lastInterrupted=generation;interruptions++;
+        }
         @Override public void state(long id,Finalization.Phase p,Finalization.Outcome o,Finalization.Stage stage){
             renders++;phase=p;outcome=o;
         }
@@ -116,7 +122,9 @@ public final class FinalDeliveryAdapterChecks {
         clock.advance(99);must(ui.phase==Finalization.Phase.FINALIZING,"no premature timeout");
         clock.advance(100);must(a.outcome()==Finalization.Outcome.TIMED_OUT&&ui.cancels==1&&!a.canStart(),"deadline cancels once, no parallel owner");
         must(a.complete(slow,"поздно","","")==Finalization.Outcome.NONE&&delayed.commits==0,"late text not inserted");
-        must(a.backendReleased(slow)&&a.canStart(),"timeout release restores idle");
+        must(ui.interruptions==0,"timeout cannot retire a live worker");
+        must(a.backendReleased(slow)&&a.canStart()&&ui.interruptions==1&&ui.lastInterrupted==slow,
+                "timeout release restores idle and retires panel once");
 
         long cancelled=a.startBinding(bind(delayed));
         must(a.stop(cancelled,20)&&a.outcome()==Finalization.Outcome.PREPARATION_CANCELLED&&ui.cancels==2&&clock.pending==null,"Stop preparing cancels");
@@ -125,7 +133,10 @@ public final class FinalDeliveryAdapterChecks {
         must(next!=cancelled&&!a.backendReleased(cancelled)&&a.recording(next),"stale release safe");
         must(a.stop(next,20)&&a.backendReleased(next),"worker released before UI result");
         clock.advance(120);
-        must(a.canStart()&&a.outcome()==Finalization.Outcome.TIMED_OUT&&ui.cancels==2,"lost UI callback returns idle; no spurious cancel");
+        must(a.canStart()&&a.outcome()==Finalization.Outcome.TIMED_OUT&&ui.cancels==2&&
+                ui.interruptions==2&&ui.lastInterrupted==next,"lost UI callback retires panel; no spurious cancel");
+        must(!a.backendReleased(next)&&!a.checkDeadline(next)&&ui.interruptions==2,
+                "late events cannot retire the same panel twice");
 
         long rejected=a.startBinding(bind(delayed));must(a.recording(rejected),"prepare valid next owner");
         clock.reject=true;
@@ -139,7 +150,8 @@ public final class FinalDeliveryAdapterChecks {
         must(a.complete(stale,"чужое поле","","")==Finalization.Outcome.STALE_EDITOR&&delayed.commits==0,"route invalidated before commit");
         must(a.backendReleased(stale)&&a.canStart(),"stale editor cleanup idempotent");
         Clock edge=new Clock();
-        FinalDeliveryAdapter finalizer=new FinalDeliveryAdapter(edge,new Events());
+        Events edgeEvents=new Events();
+        FinalDeliveryAdapter finalizer=new FinalDeliveryAdapter(edge,edgeEvents);
         Doc last=new Doc("");
         long near=finalizer.startBinding(bind(last));
         must(finalizer.recording(near)&&finalizer.stop(near,30000)&&
@@ -152,11 +164,13 @@ public final class FinalDeliveryAdapterChecks {
                 last.commits==1,"no replay at deadline");
         Doc expired=new Doc("");
         long over=finalizer.startBinding(bind(expired));
-        must(finalizer.recording(over)&&finalizer.stop(over,30000),"expiration case");
+        must(finalizer.recording(over)&&finalizer.stop(over,30000)&&finalizer.backendReleased(over),
+                "expiration after worker release");
         edge.now=59990; // result reached the owner before the delayed watchdog callback
         must(!finalizer.hasTimeFor(over,ContextualCorrections.PROFILE_BUDGET_MS)&&
                 finalizer.complete(over,"опоздал","","")==Finalization.Outcome.TIMED_OUT&&
-                expired.commits==0&&finalizer.backendReleased(over),"never write after absolute deadline");
+                expired.commits==0&&edgeEvents.interruptions==1&&edgeEvents.lastInterrupted==over&&
+                finalizer.canStart(),"expiry inside result retires released session once without writing");
         System.out.println("FINAL_DELIVERY_ADAPTER_CHECKS_PASS "+checks);
     }
 }

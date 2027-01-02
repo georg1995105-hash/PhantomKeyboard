@@ -108,7 +108,9 @@ public final class ProofActivity extends Activity {
         // actual posted work is cancelled before acknowledging lease release.
         handler.postDelayed(()->{
             release(generation);
-            if(panelSession==generation)panelSession=0;
+            // A missing completion cannot clear the panel. Timeout must retire
+            // it through the adapter's interruption callback after release.
+            if(panelSession==generation&&delivery.outcome()!=Finalization.Outcome.TIMED_OUT)panelSession=0;
         },35);
     }
     void endUnexpectedly(){

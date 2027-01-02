@@ -22,7 +22,8 @@ public final class FinalDeliveryAdapter {
         void stopAndFinish(long generation);
         /** Request cancellation/drain; do NOT release in-flight native resources. */
         void cancelAndDrain(long generation);
-        /** Both owners ended before Stop and no terminal callback arrived. */
+        /** Both owners ended before Stop, or a terminal callback missed its
+         * deadline. Invoked at most once after actual release and IDLE. */
         default void interrupted(long generation){}
         /** Render the phase/outcome. Duplicate progress never causes repeated redraw. */
         void state(long generation,Finalization.Phase phase,Finalization.Outcome outcome,
@@ -44,7 +45,7 @@ public final class FinalDeliveryAdapter {
     private final Hooks hooks;
     private final Scheduler clock;
     private Binding binding;
-    private long active,cancelRequested,deadline,lastRenderedId;
+    private long active,cancelRequested,deadline,lastRenderedId,lastInterrupted;
     private Finalization.Phase lastPhase;
     private Finalization.Outcome lastOutcome;
     private Runnable watchdog;
@@ -192,10 +193,14 @@ public final class FinalDeliveryAdapter {
         boolean interrupted=gate.phase()==Finalization.Phase.PREPARING||gate.phase()==Finalization.Phase.RECORDING;
         if(!gate.backendReleased(id))return false;
         reconcile(id);
-        if(interrupted&&id==active&&gate.canStart()){
-            try{hooks.interrupted(id);}catch(RuntimeException ignored){}
-        }
+        if(interrupted)notifyInterrupted(id);
         return true;
+    }
+
+    private void notifyInterrupted(long id) {
+        if(id!=active||!gate.canStart()||lastInterrupted==id)return;
+        lastInterrupted=id;
+        try{hooks.interrupted(id);}catch(RuntimeException ignored){}
     }
 
     private void reconcile(long id) {
@@ -209,7 +214,11 @@ public final class FinalDeliveryAdapter {
                 // Ownership is still DRAINING: never assume release after an error.
             }
         }
+        boolean timedOut=gate.canStart()&&gate.outcome()==Finalization.Outcome.TIMED_OUT;
         render();
+        // The worker can release before the watchdog fires or during drain.
+        // Never retire a replacement generation started by a reentrant render.
+        if(timedOut)notifyInterrupted(id);
     }
 
     private void render() {

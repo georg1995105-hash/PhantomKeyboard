@@ -35,6 +35,26 @@ public final class EditorProof extends Instrumentation {
         }while(SystemClock.elapsedRealtime()<end);
         throw new AssertionError("Timeout "+phase);
     }
+    private void missingCompletionProof(ProofActivity p){
+        long[] released={0};
+        ui(()->{
+            must(p.interruptions==2,"two earlier watchdogs retired only after drain");
+            p.seed();p.stall=true;p.mic.performClick();released[0]=p.id;
+        });
+        await(()->p.delivery.phase()==Finalization.Phase.RECORDING,"lost callback recording");
+        ui(()->{
+            p.stop.performClick();
+            p.endUnexpectedly();
+            must(p.delivery.phase()==Finalization.Phase.FINALIZING&&p.panelSession==released[0]&&
+                    p.owner==0&&p.interruptions==2,"release before deadline preserves queued result");
+        });
+        await(p::idle,"watchdog detaches panel after prior worker release");
+        ui(()->must(p.delivery.outcome()==Finalization.Outcome.TIMED_OUT&&p.exactEmpty()&&
+                p.interruptions==3&&p.cancels==3&&
+                p.delivery.complete(released[0],"лишнее","","")==Finalization.Outcome.NONE&&p.exactEmpty(),
+                "missing callback retires exactly once without an extra cancellation"));
+    }
+
     private void recoveryProof(ProofActivity p){
         long[] lost=new long[2];
         ui(()->{
@@ -68,7 +88,7 @@ public final class EditorProof extends Instrumentation {
                     p.delivery.complete(lost[1],"лишнее","","")==Finalization.Outcome.NONE,"late owner ignored");
         });
         await(p::idle,"recovered final idle");
-        ui(()->must(p.exactFinal()&&p.deliveries==3&&p.maxOwners==1&&p.interruptions==2&&writes[0]==1&&
+        ui(()->must(p.exactFinal()&&p.deliveries==3&&p.maxOwners==1&&p.interruptions==5&&writes[0]==1&&
                 writes[1]==ProofActivity.LEFT.length()+p.settled.length(),"rewrite open preview exactly once"));
     }
 
@@ -214,10 +234,11 @@ public final class EditorProof extends Instrumentation {
             });
             await(p::idle,"resume deadline release");
             ui(()->must(p.exactEmpty()&&p.cancels==3&&p.maxOwners==1,"overdue watchdog removed exactly once"));
+            missingCompletionProof(p);
             recoveryProof(p);
             deadlineProof(p);
             profileProof(p);
-            result.putString("stream","\nRECOVERY_PROOF_PASS lost_preparation=1 lost_recording=1 exact_preview_rewrite=1 stale_result_rejected=1 async_profile=1 deadline_once=1 stale_save_rejected=1 stale_reset_rejected=1 lost_panel_owner=1 late_raw_once=1 late_sends=0 closed_menu=1 failed_disable_raw=1\nEDITOR_PROOF_PASS real_Android_field=1 actual_inserts=2 stable_anchors=1 exact_cursor=1 quick_preparation_cancel=1 actual_handler_timeout=1 resume_overdue=1 max_synthetic_owners=1 idle_restore=1 microphone_recording=not_tested ASR=synthetic\n");
+            result.putString("stream","\nRECOVERY_PROOF_PASS lost_preparation=1 lost_recording=1 exact_preview_rewrite=1 stale_result_rejected=1 async_profile=1 deadline_once=1 stale_save_rejected=1 stale_reset_rejected=1 lost_panel_owner=1 late_raw_once=1 late_sends=0 closed_menu=1 failed_disable_raw=1 lost_completion_after_release=1\nEDITOR_PROOF_PASS real_Android_field=1 actual_inserts=2 stable_anchors=1 exact_cursor=1 quick_preparation_cancel=1 actual_handler_timeout=1 resume_overdue=1 max_synthetic_owners=1 idle_restore=1 microphone_recording=not_tested ASR=synthetic\n");
             finish(Activity.RESULT_OK,result);
         }catch(Throwable ex){
             result.putString("stream","\nEDITOR_PROOF_FAIL "+ex.toString()+"\n");
