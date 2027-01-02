@@ -6,7 +6,7 @@ work=Path(os.environ["RUNNER_TEMP"])/"owned-qa31-dex";work.mkdir()
 P="repos/georg1995105-hash/PhantomKeyboard"
 def digest(x):return hashlib.sha256(x).hexdigest()
 roots=set();public=set();jars=[]
-for aid,name,archive_hash,jar_hash in [(18426158051,"voice-delivery.jar","90adac2da9206ee31e340f8c7cd65ba6ee1041d0f6f0c1494966e43e93f1fe47","72f40ef83880efea97ed0353a873c6645bc7b9de55c6f8bfcec1dfcc7c18684f"),(18427889011,"contextual-corrections.jar","b4bdb8940611a7dc96b849b0ec12e0e9e83a77b9fe29d86d2f78e6b3dcb247e8","c0ba3feebd6421b0fcd7e177c015a5fd4de1f8d333e0a15d725c705ee69f66b7")]:
+for aid,name,archive_hash,jar_hash in [(18465448506,"voice-delivery.jar","60a937d3818630742fd434acd60abcaf49324c7a4bbe8e5581afce5a8c1be072","8c9093fcf8b2144887cd432a05210d04b0c0265ba54f7fee1c691a1f0fde0e44"),(18466217128,"contextual-corrections.jar","cbf3ff19b2e5975a73c8339aec31132d1634c714e8e92ed571f933c2a9a69c32","98682dab951fc6cdbbe70cc3084befa4c661092de55eb08e0c64d5ac7839584d")]:
  raw=subprocess.check_output(["gh","api","--method","GET",P+"/actions/artifacts/"+str(aid)+"/zip"],timeout=30)
  assert digest(raw)==archive_hash
  with zipfile.ZipFile(io.BytesIO(raw)) as z:
